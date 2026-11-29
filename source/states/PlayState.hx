@@ -1504,6 +1504,79 @@ class PlayState extends MusicBeatState
 	private var eventsPushed:Array<String> = [];
 	private var totalColumns:Int = 4;
 
+	// Loads the active timeline Events for non-en-US languages.
+	// en-US deliberately keeps the original event-loading path below unchanged.
+	private function readLocalizedEventsFile(path:String):Array<Dynamic>
+	{
+		if (path == null || !NativeFileSystem.exists(path)) return null;
+		try
+		{
+			var parsed:Dynamic = haxe.Json.parse(NativeFileSystem.getContent(path));
+			if (Std.isOfType(parsed, Array)) return cast parsed;
+			if (parsed != null && Reflect.hasField(parsed, 'events'))
+			{
+				var directEvents:Dynamic = Reflect.field(parsed, 'events');
+				if (Std.isOfType(directEvents, Array)) return cast directEvents;
+			}
+			if (parsed != null && Reflect.hasField(parsed, 'song'))
+			{
+				var nestedSong:Dynamic = Reflect.field(parsed, 'song');
+				if (nestedSong != null && Reflect.hasField(nestedSong, 'events'))
+				{
+					var nestedEvents:Dynamic = Reflect.field(nestedSong, 'events');
+					if (Std.isOfType(nestedEvents, Array)) return cast nestedEvents;
+				}
+			}
+		}
+		catch (e:Dynamic)
+		{
+			trace('[PlayState Events] Could not read "$path": $e');
+		}
+		return null;
+	}
+
+	private function getGameplayEventsForSelectedLanguage(songData:SwagSong):Array<Dynamic>
+	{
+		var language:String = ClientPrefs.data.language;
+		if (language == null || language.length == 0) language = ClientPrefs.defaultData.language;
+		if (language == 'en-US' || language == ClientPrefs.defaultData.language) return null;
+
+		var chartPath:String = Song.chartPath;
+		var folder:String = '';
+		if (chartPath != null && chartPath.length > 0)
+		{
+			var normalized:String = chartPath.replace('\\', '/');
+			folder = normalized.substr(0, normalized.lastIndexOf('/') + 1);
+		}
+
+		var localizedPath:String = folder + 'events_' + language + '.json';
+		trace('[PlayState Events] language=$language, selectedPath=$localizedPath');
+
+		// An existing localized file always wins. If it is malformed, do not
+		// silently substitute English timeline data.
+		if (NativeFileSystem.exists(localizedPath))
+		{
+			var localizedEvents:Array<Dynamic> = readLocalizedEventsFile(localizedPath);
+			trace('[PlayState Events] localized file found; loaded=${localizedEvents != null}');
+			return localizedEvents == null ? [] : localizedEvents;
+		}
+
+		// No language-specific file: preserve the requested fallback order.
+		var basePath:String = folder + 'events.json';
+		if (basePath.length > 0 && NativeFileSystem.exists(basePath))
+		{
+			var baseSidecar:Array<Dynamic> = readLocalizedEventsFile(basePath);
+			if (baseSidecar != null) return baseSidecar;
+		}
+
+		// Song.getChart("events", ...) is the engine's normal external events.json.
+		var eventsChart:SwagSong = Song.getChart('events', songName);
+		if (eventsChart != null && eventsChart.events != null) return eventsChart.events;
+
+		// Last fallback: Events embedded in the chart.
+		return songData.events == null ? [] : songData.events;
+	}
+
 	private function generateSong():Void
 	{
 		// FlxG.log.add(ChartParser.parse());
@@ -1576,16 +1649,29 @@ class PlayState extends MusicBeatState
 		notes = new FlxTypedGroup<Note>();
 		noteGroup.add(notes);
 
-		try
+		if (ClientPrefs.data.language != 'en-US' && ClientPrefs.data.language != ClientPrefs.defaultData.language)
 		{
-			var eventsChart:SwagSong = Song.getChart('events', songName);
-			if (eventsChart != null)
-				for (event in eventsChart.events) // Event Notes
-					for (i in 0...event[1].length)
-						makeEvent(event, i);
+			// Non-English gameplay uses exactly one selected timeline source.
+			// Do not merge English eventsChart/embedded events over the localized file.
+			var selectedEvents:Array<Dynamic> = getGameplayEventsForSelectedLanguage(songData);
+			for (event in selectedEvents)
+				for (i in 0...event[1].length)
+					makeEvent(event, i);
 		}
-		catch (e:Dynamic)
+		else
 		{
+			// Keep the original en-US behavior intact.
+			try
+			{
+				var eventsChart:SwagSong = Song.getChart('events', songName);
+				if (eventsChart != null)
+					for (event in eventsChart.events) // Event Notes
+						for (i in 0...event[1].length)
+							makeEvent(event, i);
+			}
+			catch (e:Dynamic)
+			{
+			}
 		}
 
 		var oldNote:Note = null;
@@ -1704,9 +1790,13 @@ class PlayState extends MusicBeatState
 			}
 		}
 		trace('["${SONG.song.toUpperCase()}" CHART INFO]: Ghost Notes Cleared: $ghostNotesCaught');
-		for (event in songData.events) // Event Notes
-			for (i in 0...event[1].length)
-				makeEvent(event, i);
+		if (ClientPrefs.data.language == null || ClientPrefs.data.language.length == 0
+			|| ClientPrefs.data.language == 'en-US' || ClientPrefs.data.language == ClientPrefs.defaultData.language)
+		{
+			for (event in songData.events) // Event Notes (original en-US behavior)
+				for (i in 0...event[1].length)
+					makeEvent(event, i);
+		}
 
 		unspawnNotes.sort(sortByTime);
 		generatedMusic = true;
