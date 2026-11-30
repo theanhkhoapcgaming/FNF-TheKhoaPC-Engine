@@ -276,7 +276,15 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 	var infoRightText:FlxText;
 	var songFileStatusText:FlxText;
 	var eventsFileStatusText:FlxText;
+	// Immutable snapshot of the Events currently embedded in the chart.
+	// It is refreshed only when a chart is loaded, or when the en-US embedded
+	// workflow intentionally changes/migrates that embedded data. Localized
+	// sidecar loading and saving must never replace this snapshot.
 	var chartEventsEnglish:Array<Dynamic> = [];
+	var chartEventsEnglishInitialized:Bool = false;
+	// Events beyond the editor chart timeline are not rendered, but must remain
+	// in the localized sidecar when the source is copied/saved.
+	var eventsOutsideChartRange:Array<Dynamic> = [];
 	var activeEventsFileStatus:String = "in chart";
 	var activeEventsSourceIsFile:Bool = false;
 	var selectedNotesStatusText:FlxText;
@@ -2257,12 +2265,28 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		return source == null ? [] : cast cloneEventsValue(source);
 	}
 
+	function captureChartEventsEnglish(source:Array<Dynamic>):Void
+	{
+		chartEventsEnglish = cloneChartEvents(source);
+		chartEventsEnglishInitialized = true;
+	}
+
+	function restoreChartEventsEnglish():Bool
+	{
+		// An empty snapshot is valid; the separate flag distinguishes it from
+		// a snapshot that has not been captured for the current chart yet.
+		if (!chartEventsEnglishInitialized || PlayState.SONG == null) return false;
+		PlayState.SONG.events = cloneChartEvents(chartEventsEnglish);
+		return true;
+	}
+
 	function loadChart(song:SwagSong)
 	{
 		chartHasUnsavedChanges = false;
 		PlayState.SONG = song;
-		// The events embedded in the chart are always the en-US/base copy.
-		chartEventsEnglish = cloneChartEvents(song.events);
+		// Capture the chart's embedded Events before any language-specific load
+		// path can move, clear, or replace the active Events list.
+		captureChartEventsEnglish(song.events);
 		activeEventsFileStatus = "in chart";
 		activeEventsSourceIsFile = false;
 		StageData.loadDirectory(PlayState.SONG);
@@ -2328,31 +2352,48 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		var localizedName:String = 'events' + (language == 'en-US' ? '' : '_$language') + '.json';
 		trace('[Chart Editor Events] language=$language, selectedPath=$localizedPath');
 
-		// en-US/default must mirror PlayState's original gameplay behavior:
-		// load external events.json first, then append the chart-embedded SONG.events.
-		// These are two distinct sources in the engine and neither may hide the other.
+		// en-US keeps the original chart-embedded workflow until a local events.json
+		// exists. Once it exists, it becomes the single source of truth: any Events
+		// still embedded in the chart are migrated into that sidecar and removed
+		// from the in-memory chart so the two sources cannot drift apart.
 		if (language == 'en-US')
 		{
-			var defaultEvents:Array<Dynamic> = [];
-			try
+			var basePath:String = getEventsSidecarPath('en-US');
+			if (basePath != null && NativeFileSystem.exists(basePath))
 			{
-				var eventsChart:SwagSong = Song.getChart('events', PlayState.SONG.song);
-				if (eventsChart != null && eventsChart.events != null)
-					defaultEvents = cloneChartEvents(eventsChart.events);
-			}
-			catch (e:Dynamic)
-			{
-				trace('[Chart Editor Events] Default engine external Events load failed: $e');
+				var sidecarEvents:Array<Dynamic> = readEventsSidecar(basePath);
+				if (sidecarEvents != null)
+				{
+					var mergedEvents:Array<Dynamic> = cloneChartEvents(sidecarEvents);
+					var embeddedEvents:Array<Dynamic> = cloneChartEvents(PlayState.SONG.events);
+					for (embeddedEvent in embeddedEvents)
+					{
+						var eventKey:String = Json.stringify(embeddedEvent);
+						var alreadyPresent:Bool = false;
+						for (existingEvent in mergedEvents)
+							if (Json.stringify(existingEvent) == eventKey) { alreadyPresent = true; break; }
+						if (!alreadyPresent) mergedEvents.push(embeddedEvent);
+					}
+					// Keep the captured chart snapshot until the chart file is actually
+					// saved without embedded Events. A language switch before that save
+					// must still be able to restore the original chart field.
+					PlayState.SONG.events = [];
+					activeEventsFileStatus = 'events.json';
+					activeEventsSourceIsFile = true;
+					updateEventsFileStatus();
+					trace('[Chart Editor Events] en-US loaded ${mergedEvents.length} events from events.json (including migrated chart Events)');
+					return mergedEvents;
+				}
+				// Do not destroy embedded data if an existing events.json is malformed.
+				activeEventsFileStatus = 'events.json (invalid; chart fallback)';
 			}
 
-			var embeddedEvents:Array<Dynamic> = cloneChartEvents(PlayState.SONG.events);
-			for (event in embeddedEvents) defaultEvents.push(event);
-
-			activeEventsFileStatus = 'events.json + chart events (engine default)';
-			activeEventsSourceIsFile = true;
+			captureChartEventsEnglish(PlayState.SONG.events);
+			activeEventsSourceIsFile = false;
+			if (activeEventsFileStatus != 'events.json (invalid; chart fallback)')
+				activeEventsFileStatus = 'in chart';
 			updateEventsFileStatus();
-			trace('[Chart Editor Events] en-US loaded ${defaultEvents.length} timeline events (external + embedded)');
-			return defaultEvents;
+			return cloneChartEvents(PlayState.SONG.events);
 		}
 
 		// For non-English languages, a valid language-specific sidecar always
@@ -2396,32 +2437,27 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		activeEventsFileStatus = 'chart events (fallback)';
 		activeEventsSourceIsFile = false;
 		updateEventsFileStatus();
-		var embeddedFallback:Array<Dynamic> = cloneChartEvents(PlayState.SONG.events);
-		trace('[Chart Editor Events] fallback loaded ${embeddedFallback.length} timeline events from chart SONG.events');
+		// Use the captured chart snapshot, not the mutable list currently shown
+		// in the editor. This keeps fallback loading independent of sidecars.
+		var embeddedFallback:Array<Dynamic> = chartEventsEnglishInitialized
+			? cloneChartEvents(chartEventsEnglish) : cloneChartEvents(PlayState.SONG.events);
+		if (chartEventsEnglishInitialized) restoreChartEventsEnglish();
+		trace('[Chart Editor Events] fallback loaded ${embeddedFallback.length} timeline events from chart snapshot');
 		return embeddedFallback;
 	}
 
-	function saveEmbeddedBaseChartEventsIfMissing():Bool
+	function getEventsDataForSave():Array<Dynamic>
 	{
-		// If this chart has no external events.json yet, seed it once from the
-		// original embedded Events. Never replace an existing base file: it is
-		// the fallback source for every non-en-US language.
-		if (getEventsLanguage() == 'en-US') return true;
-		var basePath:String = getEventsSidecarPath('en-US');
-		if (basePath == null) return false;
-		if (NativeFileSystem.exists(basePath)) return true;
-		try
-		{
-			var baseEvents:Array<Dynamic> = cloneChartEvents(chartEventsEnglish);
-			File.saveContent(basePath, PsychJsonPrinter.print({events: baseEvents, format: 'psych_v1'}, ['events']));
-			trace('[Chart Editor Events] created base events.json from embedded chart Events (${baseEvents.length} timeline events)');
-			return true;
-		}
-		catch (e:Dynamic)
-		{
-			showOutput('Error creating base events.json: $e', true);
-			return false;
-		}
+		var eventData:Array<Dynamic> = [];
+		for (event in events)
+			if (event != null) eventData.push(cast cloneEventsValue(event.songData));
+		// reloadNotes intentionally does not create editor objects for Events past
+		// the chart's final section. Keep those original entries in the sidecar;
+		// otherwise the first localized save silently truncates the chart timeline.
+		for (eventDataOutside in eventsOutsideChartRange)
+			if (eventDataOutside != null) eventData.push(cloneEventsValue(eventDataOutside));
+		eventData.sort(PlayState.sortByTime);
+		return eventData;
 	}
 
 	function saveLocalizedChartEvents():Bool
@@ -2437,9 +2473,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		if (path == null || path.substr(path.lastIndexOf('/') + 1) != expectedFileName) return false;
 		try
 		{
-			var eventData:Array<Dynamic> = [];
-			events.sort(PlayState.sortByTime);
-			for (event in events) if (event != null) eventData.push(event.songData);
+			var eventData:Array<Dynamic> = getEventsDataForSave();
 			File.saveContent(path, PsychJsonPrinter.print({events: eventData, format: 'psych_v1'}, ['events']));
 			activeEventsFileStatus = expectedFileName;
 			activeEventsSourceIsFile = true;
@@ -2625,10 +2659,16 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 				if(note != null)
 					notes.push(createNote(note, secNum));
 
+		eventsOutsideChartRange = [];
 		var chartEventsToLoad:Array<Dynamic> = loadLocalizedChartEvents();
 		for (eventNum => event in chartEventsToLoad)
-			if(event != null && (cachedSectionTimes.length < 1 || event[0] < cachedSectionTimes[cachedSectionTimes.length-1])) //dont spawn events over the time limit
+		{
+			if (event == null) continue;
+			if (cachedSectionTimes.length < 1 || event[0] < cachedSectionTimes[cachedSectionTimes.length - 1])
 				events.push(createEvent(event));
+			else
+				eventsOutsideChartRange.push(cloneEventsValue(event));
+		}
 
 		notes.sort(PlayState.sortByTime);
 		events.sort(PlayState.sortByTime);
@@ -5392,9 +5432,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 					// the file belonging to the currently selected language.
 					var language:String = getEventsLanguage();
 					var eventsFileName:String = 'events' + (language == 'en-US' ? '' : '_' + language) + '.json';
-					var eventData:Array<Dynamic> = [];
-					events.sort(PlayState.sortByTime);
-					for (event in events) if (event != null) eventData.push(event.songData);
+					var eventData:Array<Dynamic> = getEventsDataForSave();
 					var eventsJson:String = PsychJsonPrinter.print({events: eventData, format: 'psych_v1'}, ['events']);
 					#if mobile
 					StorageUtil.saveContent(eventsFileName, eventsJson);
@@ -6391,48 +6429,79 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		}
 
 		events.sort(PlayState.sortByTime);
-		if (getEventsLanguage() == 'en-US' && !activeEventsSourceIsFile)
+		if (getEventsLanguage() == 'en-US')
 		{
-			// When the chart itself is the active en-US source, save the edited
-			// timeline back into the chart's embedded events field.
-			PlayState.SONG.events = [];
-			for (event in events)
-				PlayState.SONG.events.push(cast cloneEventsValue(event.songData));
-			chartEventsEnglish = cloneChartEvents(PlayState.SONG.events);
+			if (!activeEventsSourceIsFile)
+			{
+				// No events.json exists: retain the engine's embedded-chart workflow.
+				PlayState.SONG.events = [];
+				for (event in events)
+					PlayState.SONG.events.push(cast cloneEventsValue(event.songData));
+				captureChartEventsEnglish(PlayState.SONG.events);
+			}
+			else
+			{
+				// events.json is authoritative for en-US; do not keep a second copy
+				// embedded in the chart after migration.
+				PlayState.SONG.events = [];
+			}
 		}
 		else
 		{
-			// A sidecar is the active source (en-US events.json or a translated
-			// events_<language>.json). Keep the chart's embedded base untouched.
-			PlayState.SONG.events = cloneChartEvents(chartEventsEnglish);
+			// Non-English edits are isolated in events_<language>.json. Preserve
+			// the chart's embedded base Events byte-for-byte at the data level.
+			// Localized edits update only the active sidecar timeline. Restore the
+			// embedded chart copy from its snapshot; never derive it from `events`.
+			if (!restoreChartEventsEnglish())
+				trace('[Chart Editor Events] WARNING: chart Events snapshot is not initialized; leaving SONG.events untouched');
 		}
+	}
+
+	function finalizeChartEventsSnapshotAfterSave():Void
+	{
+		// en-US + events.json means the chart file has now been committed without
+		// an embedded Events copy. Only at this point should the snapshot become empty.
+		if (getEventsLanguage() == 'en-US' && activeEventsSourceIsFile)
+			captureChartEventsEnglish([]);
 	}
 
 	function saveChart(canQuickSave:Bool = true)
 	{
 		updateChartData();
 
-		// For non-en-US languages, the chart's embedded Events remain the base
-		// source whenever there is no external events.json. Keep them in the chart
-		// JSON on every save, even after the first Quick Save has created a
-		// language-specific sidecar. This prevents a later save from stripping the
-		// original embedded Events just because the localized file now exists.
-		var baseEventsPath:String = getEventsSidecarPath('en-US');
-		var preserveEmbeddedBaseEvents:Bool = getEventsLanguage() != 'en-US'
-			&& (baseEventsPath == null || !NativeFileSystem.exists(baseEventsPath));
+		// Non-English saves always retain the chart's embedded base Events.
+		// For en-US, retain embedded Events only while events.json does not exist;
+		// once events.json is active, Events are stored exclusively in that file.
+		var useEmbeddedChartEvents:Bool = getEventsLanguage() != 'en-US' || !activeEventsSourceIsFile;
 		var excludedChartFields:Array<String> = ['sectionNotes'];
-		if (!preserveEmbeddedBaseEvents)
+		if (!useEmbeddedChartEvents)
 			excludedChartFields.push('events');
 		var chartData:String = PsychJsonPrinter.print(PlayState.SONG, excludedChartFields);
+		// Non-English saves must never remove or replace the chart's embedded
+		// base Events. Re-apply the immutable snapshot explicitly after chart
+		// serialization, because editor-side reload/save paths can leave the
+		// serialized SwagSong without its original `events` field. This branch
+		// is intentionally excluded for en-US to preserve its existing workflow.
+		if (getEventsLanguage() != 'en-US' && chartEventsEnglishInitialized)
+		{
+			var chartObject:Dynamic = Json.parse(chartData);
+			// Explicitly re-apply the captured embedded Events after serialization.
+			// This protects the chart field even if the serializer omits or alters it.
+			Reflect.setField(chartObject, 'events', cloneChartEvents(chartEventsEnglish));
+			chartData = PsychJsonPrinter.print(chartObject, ['sectionNotes']);
+		}
+		else if (getEventsLanguage() != 'en-US')
+			trace('[Chart Editor Events] WARNING: skipped chart Events injection because the snapshot is not initialized');
 		if(canQuickSave && Song.chartPath != null)
 		{
 			#if mobile
 			var chartName:String = Paths.formatToSongPath(PlayState.SONG.song) + '.json';
 			StorageUtil.saveContent(chartName, chartData);
+			finalizeChartEventsSnapshotAfterSave();
 			#elseif sys
-			File.saveContent(Song.chartPath, chartData);
-			if (getEventsLanguage() != 'en-US') saveEmbeddedBaseChartEventsIfMissing();
 			if (getEventsLanguage() != 'en-US' || activeEventsSourceIsFile) saveLocalizedChartEvents();
+			File.saveContent(Song.chartPath, chartData);
+			finalizeChartEventsSnapshotAfterSave();
 			chartHasUnsavedChanges = false;
 			if (songFileStatusText != null) songFileStatusText.text = getChartFileNameForStatus();
 			showOutput('Chart saved successfully to: ${Song.chartPath}');
@@ -6446,14 +6515,15 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 			if(Song.chartPath != null) chartName = Song.chartPath.substr(Song.chartPath.lastIndexOf('/')).trim();
 			#if mobile
 			StorageUtil.saveContent(chartName, chartData);
+			finalizeChartEventsSnapshotAfterSave();
 			#else
 			fileDialog.save(chartName, chartData,
 				function()
 				{
 					var newPath:String = fileDialog.path;
 					Song.chartPath = newPath.replace('\\', '/');
-					if (getEventsLanguage() != 'en-US') saveEmbeddedBaseChartEventsIfMissing();
 					if (getEventsLanguage() != 'en-US' || activeEventsSourceIsFile) saveLocalizedChartEvents();
+					finalizeChartEventsSnapshotAfterSave();
 					chartHasUnsavedChanges = false;
 					if (songFileStatusText != null) songFileStatusText.text = getChartFileNameForStatus();
 					reloadNotesDropdowns();
