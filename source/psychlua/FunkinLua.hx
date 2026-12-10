@@ -213,6 +213,15 @@ class FunkinLua {
 		set('buildTarget', LuaUtils.getBuildTarget());
 
 		//
+		Lua_helper.add_callback(lua, "nextDialogue", function() {
+			var currentGame:PlayState = PlayState.instance;
+			if (currentGame == null || currentGame.psychDialogue == null)
+				return false;
+
+			currentGame.psychDialogue.nextDialogue();
+			return true;
+		});
+
 		Lua_helper.add_callback(lua, "getRunningScripts", function() {
 			var runningScripts:Array<String> = [];
 			for (script in game.luaArray)
