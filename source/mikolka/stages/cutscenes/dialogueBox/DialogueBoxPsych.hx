@@ -389,6 +389,35 @@ class DialogueBoxPsych extends FlxSpriteGroup
 		super.update(elapsed_real);
 	}
 
+	/**
+	 * Advances the dialogue using the same behavior as the native ACCEPT input.
+	 * If the current line is still typing, it finishes that line first.
+	 */
+	public function nextDialogue():Void
+	{
+		if (dialogueEnded || box == null || !box.visible || style == null || dialogueList == null)
+			return;
+
+		if (!style.isLineFinished())
+		{
+			style.finishLine();
+			style.playBoxAnim(style.last_position, WAIT, lastBoxType);
+			if (skipDialogueThing != null)
+				skipDialogueThing();
+			FlxG.sound.play(Paths.sound(style.closeSound), style.closeVolume);
+		}
+		else if (currentText >= dialogueList.dialogue.length)
+		{
+			FlxG.sound.play(Paths.sound(style.closeSound), style.closeVolume);
+			skipDialogue();
+		}
+		else
+		{
+			FlxG.sound.play(Paths.sound(style.closeSound), style.closeVolume);
+			style.advanceBoxLine(startNextDialog.bind(false));
+		}
+	}
+
 	function skipDialogue()
 	{
 		dialogueEnded = true;
