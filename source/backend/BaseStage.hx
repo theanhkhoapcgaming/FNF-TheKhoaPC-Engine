@@ -121,8 +121,46 @@ class BaseStage extends FlxBasic
 		}
 	}
 
+	/**
+	 * Exposes stage class fields containing FlxBasic objects to the shared
+	 * PlayState/Lua variable map. This is called after createPost(), so fields
+	 * assigned in either create() or createPost() are available to Lua.
+	 *
+	 * Only named class fields can receive their Haxe identifier automatically;
+	 * local variables inside create() have no runtime field name to discover.
+	 */
+	public function registerLuaStageObjects():Void
+	{
+		if (game == null || game.variables == null) return;
+
+		for (fieldName in Reflect.fields(this))
+		{
+			if (fieldName == null || fieldName.length == 0) continue;
+			var value:Dynamic = Reflect.field(this, fieldName);
+			if (value == null || !Std.isOfType(value, FlxBasic)) continue;
+
+			// Use the Haxe field identifier as the Lua tag (e.g. `santa`).
+			game.variables.set(fieldName, value);
+		}
+	}
+
 	public function getStageObject(name:String) //Objects can only be accessed *after* create(), use createPost() if you want to mess with them on init
 		return game.variables.get(name);
+
+	override public function destroy():Void
+	{
+		if (game != null && game.variables != null)
+		{
+			// Remove only aliases that still point to this stage's objects.
+			for (fieldName in Reflect.fields(this))
+			{
+				var value:Dynamic = Reflect.field(this, fieldName);
+				if (value != null && game.variables.exists(fieldName) && game.variables.get(fieldName) == value)
+					game.variables.remove(fieldName);
+			}
+		}
+		super.destroy();
+	}
 
 	//start/end callback functions
 	public function setStartCallback(myfn:Void->Void)
