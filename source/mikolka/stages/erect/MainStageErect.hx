@@ -4,7 +4,6 @@ import mikolka.stages.scripts.PicoCapableStage;
 import mikolka.compatibility.VsliceOptions;
 import openfl.display.BlendMode;
 import shaders.AdjustColorShader;
-import mikolka.stages.objects.StageSpotlight;
 #if !LEGACY_PSYCH
 import objects.Character;
 import objects.Note;
@@ -15,7 +14,6 @@ class MainStageErect extends BaseStage {
 	var peeps:BGSprite;
 	override function create()
 	{
-        new StageSpotlight(200,-50);
 		var bg:FlxSprite = FunkinTools.makeSolidColor(new FlxSprite(-500,-1000), 2400, 2000, 0xFF222026);
 		add(bg);
 
