@@ -14,8 +14,9 @@ import psychlua.HScript;
 #end
 
 /**
- * Declarative UI layouts and optional per-provider HScript custom UI overrides.
- * Base Game is preferred when globally mounted; enabled mods are fallback providers.
+ * Codename-style State scripts and declarative UI layouts.
+ * State .hx files take priority over JSON; Base Game and enabled mods are
+ * searched using the same provider order as the existing UIEditor layouts.
  */
 class UIEditor
 {
@@ -23,7 +24,13 @@ class UIEditor
     static var missing:Map<String, Bool> = new Map<String, Bool>();
     static var registeredElements:Map<String, Map<String, FlxSprite>> = new Map<String, Map<String, FlxSprite>>();
     static var registeredOrder:Map<String, Array<String>> = new Map<String, Array<String>>();
+    static var stateScriptPaths:Map<String, String> = new Map<String, String>();
+    static var stateScriptChecked:Map<String, Bool> = new Map<String, Bool>();
     #if HSCRIPT_ALLOWED
+    // Codename-style State scripts attached to existing P-Slice states.
+    static var stateModules:Map<String, HScript> = new Map<String, HScript>();
+
+    // Legacy JSON-declared custom-script support is kept intact.
     static var customScripts:Map<String, HScript> = new Map<String, HScript>();
     static var customStates:Map<String, flixel.FlxState> = new Map<String, flixel.FlxState>();
     static var customHiddenSprites:Map<String, Array<Dynamic>> = new Map<String, Array<Dynamic>>();
@@ -37,10 +44,17 @@ class UIEditor
         missing = new Map<String, Bool>();
         registeredElements = new Map<String, Map<String, FlxSprite>>();
         registeredOrder = new Map<String, Array<String>>();
+        stateScriptPaths = new Map<String, String>();
+        stateScriptChecked = new Map<String, Bool>();
         #if HSCRIPT_ALLOWED
+        var activeModuleScreens:Array<String> = [];
+        for (screen in stateModules.keys()) activeModuleScreens.push(screen);
+        for (screen in activeModuleScreens) destroyStateModule(screen);
+
         var activeScreens:Array<String> = [];
         for (screen in customScripts.keys()) activeScreens.push(screen);
         for (screen in activeScreens) destroyCustomScript(screen);
+        stateModules = new Map<String, HScript>();
         customScripts = new Map<String, HScript>();
         customStates = new Map<String, flixel.FlxState>();
         customHiddenSprites = new Map<String, Array<Dynamic>>();
@@ -60,6 +74,77 @@ class UIEditor
             case "freeplay": return ["free-play", "freeplay"];
             default: return [screen];
         }
+    }
+
+    /** Codename-style State script names for the existing P-Slice menu states. */
+    static function getStateScriptNames(screen:String):Array<String>
+    {
+        return switch (screen)
+        {
+            case "freeplay": ["FreeplayState"];
+            case "main-menu": ["MainMenuState", "DesktopMenuState"];
+            case "story-menu": ["StoryMenuState"];
+            case "title": ["TitleState"];
+            case "credits": ["CreditsState"];
+            case "options": ["OptionsState"];
+            case "mods-menu": ["ModsMenuState"];
+            case "pause": ["PauseSubState"];
+            case "results": ["ResultState"];
+            default: [];
+        }
+    }
+
+    /**
+     * Search State scripts across all providers before resolving any JSON.
+     * Therefore a matching .hx always wins over JSON, regardless of provider.
+     */
+    static function resolveStateScriptPath(screen:String):String
+    {
+        if (stateScriptChecked.exists(screen)) return stateScriptPaths.get(screen);
+
+        var names:Array<String> = getStateScriptNames(screen);
+        if (names.length == 0)
+        {
+            stateScriptChecked.set(screen, true);
+            stateScriptPaths.set(screen, null);
+            return null;
+        }
+
+        if (Mods.getGlobalMods().contains(Mods.BASE_GAME_ID))
+        {
+            for (name in names)
+            {
+                var basePath:String = BaseGame.path("uieditor/" + name + ".hx");
+                if (NativeFileSystem.exists(basePath))
+                {
+                    stateScriptChecked.set(screen, true);
+                    stateScriptPaths.set(screen, basePath);
+                    return basePath;
+                }
+            }
+        }
+
+        var enabledMods:Array<String> = Mods.parseList().enabled;
+        if (enabledMods != null)
+        {
+            for (mod in enabledMods)
+            {
+                if (Mods.isBaseGameFolder(mod)) continue;
+                for (name in names)
+                {
+                    var modPath:String = Paths.mods(mod + "/uieditor/" + name + ".hx");
+                    if (NativeFileSystem.exists(modPath))
+                    {
+                        stateScriptChecked.set(screen, true);
+                        stateScriptPaths.set(screen, modPath);
+                        return modPath;
+                    }
+                }
+            }
+        }
+        stateScriptChecked.set(screen, true);
+        stateScriptPaths.set(screen, null);
+        return null;
     }
 
     static function resolveConfigPath(screen:String):String
@@ -95,6 +180,10 @@ class UIEditor
 
     static function getConfig(screen:String):Dynamic
     {
+        // A State .hx is authoritative. Never read JSON if one exists,
+        // including when that script later fails to parse or execute.
+        if (resolveStateScriptPath(screen) != null) return null;
+
         var path:String = resolveConfigPath(screen);
         if (path == null)
         {
@@ -171,6 +260,18 @@ class UIEditor
     public static function createCustomElements(state:flixel.FlxState, screen:String):Void
     {
         if (state == null) return;
+
+        var stateScriptPath:String = resolveStateScriptPath(screen);
+        if (stateScriptPath != null)
+        {
+            #if HSCRIPT_ALLOWED
+            loadStateModule(state, screen, stateScriptPath);
+            #else
+            trace('[UIEditor] State script exists but HScript is disabled: ' + stateScriptPath);
+            #end
+            return;
+        }
+
         var config:Dynamic = getConfig(screen);
         if (config != null && config.customElements != null)
         {
@@ -348,7 +449,9 @@ class UIEditor
         var script:HScript = null;
         try
         {
-            script = new HScript(null, scriptPath, {state: state, uiScreen: screen, uiEditor: UIEditor});
+            var scriptVars:Dynamic = {state: state, uiScreen: screen, uiEditor: UIEditor};
+            addObjectOrderBindings(scriptVars, state);
+            script = new HScript(null, scriptPath, scriptVars);
             if (script.exists("onCreate")) script.call("onCreate", []);
 
             // Only commit override after parsing and onCreate both succeed.
@@ -381,6 +484,26 @@ class UIEditor
     public static function updateCustomScript(screen:String, elapsed:Float):Void
     {
         #if HSCRIPT_ALLOWED
+        var module:HScript = stateModules.get(screen);
+        if (module != null)
+        {
+            try
+            {
+                callStateModule(screen, "preUpdate", [elapsed]);
+                if (module.exists("update"))
+                    callStateModule(screen, "update", [elapsed]);
+                else
+                    callStateModule(screen, "onUpdate", [elapsed]);
+                callStateModule(screen, "postUpdate", [elapsed]);
+            }
+            catch (e:Dynamic)
+            {
+                trace('[UIEditor] State script update failed (' + screen + '): ' + Std.string(e));
+                destroyStateModule(screen, false);
+            }
+            return;
+        }
+
         var script:HScript = customScripts.get(screen);
         if (script != null && script.exists("onUpdate"))
         {
@@ -394,10 +517,16 @@ class UIEditor
         #end
     }
 
-    /** Call onDestroy and release the script without leaving hidden JSON objects. */
+    /** Release either the Codename-style State script or legacy JSON custom script. */
     public static function destroyCustomScript(screen:String):Void
     {
         #if HSCRIPT_ALLOWED
+        if (stateModules.exists(screen))
+        {
+            destroyStateModule(screen);
+            return;
+        }
+
         var script:HScript = customScripts.get(screen);
         if (script != null)
         {
@@ -409,6 +538,102 @@ class UIEditor
         }
         #end
     }
+
+    #if HSCRIPT_ALLOWED
+    static function callStateModule(screen:String, callback:String, args:Array<Dynamic>):Dynamic
+    {
+        var script:HScript = stateModules.get(screen);
+        if (script == null || !script.exists(callback)) return null;
+        return script.call(callback, args);
+    }
+
+    static function addObjectOrderBindings(vars:Dynamic, state:Dynamic):Void
+    {
+        var resolve = function(name:String):Dynamic {
+            if (state == null || name == null) return null;
+            var value:Dynamic = Reflect.getProperty(state, name);
+            if (value != null) return value;
+            var members:Dynamic = Reflect.getProperty(state, "members");
+            if (members != null && Std.isOfType(members, Array))
+                for (member in (cast members:Array<Dynamic>))
+                    if (member != null && Reflect.hasField(member, "name") && Reflect.field(member, "name") == name) return member;
+            return null;
+        };
+        Reflect.setField(vars, "under", function(target:String) return ObjectOrder.under(target));
+        Reflect.setField(vars, "below", function(target:String) return ObjectOrder.below(target));
+        Reflect.setField(vars, "above", function(target:String) return ObjectOrder.above(target));
+        Reflect.setField(vars, "over", function(target:String) return ObjectOrder.over(target));
+        Reflect.setField(vars, "setObjectOrder", function(object:Dynamic, position:Dynamic, ?group:Dynamic = null):Bool {
+            var obj:Dynamic = Std.isOfType(object, String) ? resolve(Std.string(object)) : object;
+            var container:Dynamic = group == null ? state : (Std.isOfType(group, String) ? (state == null ? null : Reflect.getProperty(state, Std.string(group))) : group);
+            return ObjectOrder.move(container, obj, position, resolve);
+        });
+    }
+
+    static function loadStateModule(state:flixel.FlxState, screen:String, scriptPath:String):Void
+    {
+        if (stateModules.exists(screen)) destroyStateModule(screen);
+
+        var vars:Dynamic = {
+            state: state,
+            game: state,
+            uiScreen: screen,
+            uiEditor: UIEditor,
+            FlxG: flixel.FlxG
+        };
+        // Codename-style scripts commonly treat the bound state as `this`.
+        Reflect.setField(vars, "this", state);
+        addObjectOrderBindings(vars, state);
+
+        var script:HScript = null;
+        try
+        {
+            // Delay execution until the state instance is bound, so top-level
+            // script code can also resolve State fields just like Codename.
+            script = new HScript(null, scriptPath, vars, true);
+            script.setParentInstance(state);
+            stateModules.set(screen, script);
+            script.returnValue = script.execute();
+
+            // Codename Engine-style lifecycle callbacks.
+            callStateModule(screen, "create", []);
+            if (script.exists("postCreate"))
+                callStateModule(screen, "postCreate", []);
+            else
+                callStateModule(screen, "onCreate", []);
+
+            trace('[UIEditor] State script loaded: ' + scriptPath);
+        }
+        catch (e:Dynamic)
+        {
+            trace('[UIEditor] State script failed (' + scriptPath + '): ' + Std.string(e));
+            if (script != null) script.destroy();
+            stateModules.remove(screen);
+        }
+    }
+
+    static function destroyStateModule(screen:String, callDestroy:Bool = true):Void
+    {
+        var script:HScript = stateModules.get(screen);
+        if (script == null) return;
+
+        if (callDestroy)
+        {
+            try
+            {
+                if (script.exists("destroy")) callStateModule(screen, "destroy", []);
+                else callStateModule(screen, "onDestroy", []);
+            }
+            catch (e:Dynamic)
+            {
+                trace('[UIEditor] State script destroy failed (' + screen + '): ' + Std.string(e));
+            }
+        }
+
+        script.destroy();
+        stateModules.remove(screen);
+    }
+    #end
 
     /** Restore JSON-controlled elements and remove state members created by a failed script. */
     static function restoreJsonUI(screen:String):Void
@@ -553,6 +778,42 @@ class UIEditor
         // Added last: this renderer draws after normal state members, while each
         // target keeps its own original camera assignment when rendered.
         state.add(new GlobalOrderRenderer(renderEntries));
+    }
+
+    /**
+     * Apply the horizontal safe-area offset used by Wide Screen Mode to
+     * PlayState HUD coordinates. The inverse helper is used when an existing
+     * HUD coordinate must be converted back to its logical, unshifted value.
+     */
+    public static inline function transformHUDX(x:Float):Float
+    {
+        return x + MobileScaleMode.gameCutoutSize.x / 2;
+    }
+
+    public static inline function inverseTransformHUDX(x:Float):Float
+    {
+        return x - MobileScaleMode.gameCutoutSize.x / 2;
+    }
+
+    /**
+     * PlayState calls this during creation and updates so HUD elements created
+     * by gameplay scripts can be reconciled with the current screen layout.
+     * The current UIEditor layout implementation applies its offset when
+     * creating/configuring UI elements; no per-frame member rewrite is needed
+     * here. Keep this API as a safe lifecycle hook for PlayState.
+     */
+    public static function updatePlayStateScreen(state:flixel.FlxState):Void
+    {
+        if (state == null) return;
+    }
+
+    /** Restore hook called before PlayState exits or opens the Results state.
+     * This implementation does not mutate existing PlayState members, so no
+     * restoration pass is required.
+     */
+    public static function restorePlayStateHUDScreen(state:flixel.FlxState):Void
+    {
+        if (state == null) return;
     }
 
     static function applyData(sprite:FlxSprite, data:Dynamic, element:String):Void
