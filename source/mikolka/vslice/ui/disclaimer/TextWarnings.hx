@@ -28,13 +28,13 @@ class FlashingState extends WarningState{
 		final escape:String = controls.mobileC ? 'B' : 'ESCAPE';
 		var text = 	"Hey, watch out!\n
 			This Mod contains some flashing lights!\n
-			But you can't turn off here... yet!\n
+			Press "+enter+" to Disable it! Or press "+escape+" to Ignore it!\n
 			You've been warned!";
 		super(text,() ->{
 			#if LEGACY_PSYCH
-			ClientPrefs.flashing = true;
+			ClientPrefs.flashing = false;
 			#else
-			ClientPrefs.data.flashing = true;
+			ClientPrefs.data.flashing = false;
 			#end
 			ClientPrefs.saveSettings();
 		},() ->{},nextState);
