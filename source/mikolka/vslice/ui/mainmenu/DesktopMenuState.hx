@@ -659,7 +659,6 @@ function danceGF()
 
 	override function update(elapsed:Float)
 	{
-		UIEditor.updateCustomScript("main-menu", elapsed);
 		// Keep cursor visible
 		FlxG.mouse.visible = true;
 
@@ -743,6 +742,10 @@ function danceGF()
 		}
 
 		super.update(elapsed);
+
+		// Run UIEditor after keyboard/mouse handling so HScript layout and
+		// object ordering are not overwritten by changeItem/changeItemTo.
+		UIEditor.updateCustomScript("main-menu", elapsed);
 	}
 
 	// ============================================================
