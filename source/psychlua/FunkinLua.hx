@@ -479,36 +479,22 @@ class FunkinLua {
 			luaTrace('getObjectOrder: Object $obj doesn\'t exist!', false, false, FlxColor.RED);
 			return -1;
 		});
-		Lua_helper.add_callback(lua, "setObjectOrder", function(obj:String, position:Int, ?group:String = null) {
-			var leObj:FlxBasic = LuaUtils.getObjectDirectly(obj);
-			if(leObj != null)
-			{
-				if(group != null)
-				{
-					var groupOrArray:Dynamic = Reflect.getProperty(LuaUtils.getTargetInstance(), group);
-					if(groupOrArray != null)
-					{
-						switch(Type.typeof(groupOrArray))
-						{
-							case TClass(Array): //Is Array
-								groupOrArray.remove(leObj);
-								groupOrArray.insert(position, leObj);
-							default: //Is Group
-								groupOrArray.remove(leObj, true);
-								groupOrArray.insert(position, leObj);
-						}
-					}
-					else luaTrace('setObjectOrder: Group $group doesn\'t exist!', false, false, FlxColor.RED);
-				}
-				else
-				{
-					var groupOrArray:Dynamic = CustomSubstate.instance != null ? CustomSubstate.instance : LuaUtils.getTargetInstance();
-					groupOrArray.remove(leObj, true);
-					groupOrArray.insert(position, leObj);
-				}
-				return;
+		// Relative helpers return markers interpreted by the shared ObjectOrder utility.
+		Lua_helper.add_callback(lua, "under", function(target:String) return mikolka.vslice.ui.ObjectOrder.under(target));
+		Lua_helper.add_callback(lua, "below", function(target:String) return mikolka.vslice.ui.ObjectOrder.below(target));
+		Lua_helper.add_callback(lua, "above", function(target:String) return mikolka.vslice.ui.ObjectOrder.above(target));
+		Lua_helper.add_callback(lua, "over", function(target:String) return mikolka.vslice.ui.ObjectOrder.over(target));
+		Lua_helper.add_callback(lua, "setObjectOrder", function(obj:String, position:Dynamic, ?group:String = null) {
+			var leObj:Dynamic = LuaUtils.getObjectDirectly(obj);
+			var targetState:Dynamic = LuaUtils.getTargetInstance();
+			var groupOrArray:Dynamic = group != null ? (targetState == null ? null : Reflect.getProperty(targetState, group)) : (CustomSubstate.instance != null ? CustomSubstate.instance : targetState);
+			if (leObj == null) {
+				luaTrace('setObjectOrder: Object $obj doesn\'t exist!', false, false, FlxColor.RED);
+				return false;
 			}
-			luaTrace('setObjectOrder: Object $obj doesn\'t exist!', false, false, FlxColor.RED);
+			var moved:Bool = mikolka.vslice.ui.ObjectOrder.move(groupOrArray, leObj, position, function(name:String) return LuaUtils.getObjectDirectly(name));
+			if (!moved) luaTrace('setObjectOrder: Could not move $obj. Check target and group.', false, false, FlxColor.RED);
+			return moved;
 		});
 
 		// gay ass tweens

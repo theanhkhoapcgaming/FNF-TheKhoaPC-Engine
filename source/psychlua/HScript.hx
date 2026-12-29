@@ -136,6 +136,18 @@ class HScript extends Iris
 		}
 	}
 
+	/**
+	 * Bind this HScript to an existing state instance.
+	 * This enables Codename-style State scripts to resolve state fields and
+	 * methods directly, while keeping the regular Lua parent handling intact.
+	 */
+	public function setParentInstance(instance:Dynamic):Void
+	{
+		if (interp == null) return;
+		var customInterp:CustomInterp = cast interp;
+		customInterp.parentInstance = instance;
+	}
+
 	var varsToBring(default, set):Any = null;
 	override function preset() {
 		super.preset();
@@ -177,6 +189,59 @@ class HScript extends Iris
 		#end
 		set('ShaderFilter', openfl.filters.ShaderFilter);
 		set('StringTools', StringTools);
+		// Shared Object Order API is available in every HScript context, not only UIEditor.
+		set('ObjectOrder', mikolka.vslice.ui.ObjectOrder);
+		set('under', function(target:String) return mikolka.vslice.ui.ObjectOrder.under(target));
+		set('below', function(target:String) return mikolka.vslice.ui.ObjectOrder.below(target));
+		set('above', function(target:String) return mikolka.vslice.ui.ObjectOrder.above(target));
+		set('over', function(target:String) return mikolka.vslice.ui.ObjectOrder.over(target));
+
+		// Camera ordering API for HScript custom events.
+		// Camera list order is back-to-front: higher indices render above lower ones.
+		set('setCameraOrder', function(camera:Dynamic, position:Dynamic):Bool {
+			var activeState:Dynamic = MusicBeatState.getState();
+			var resolveCamera = function(name:String):Dynamic {
+				switch (name) {
+					case 'camGame', 'game': return FlxG.camera;
+					case 'camHUD', 'hud':
+						return activeState == null ? null : Reflect.getProperty(activeState, 'camHUD');
+					case 'camOther', 'other':
+						return activeState == null ? null : Reflect.getProperty(activeState, 'camOther');
+					case 'camSubState':
+						return activeState == null ? null : Reflect.getProperty(activeState, 'camSubState');
+					case 'camDebug':
+						return activeState == null ? null : Reflect.getProperty(activeState, 'camDebug');
+					case 'camSubtitles':
+						return activeState == null ? null : Reflect.getProperty(activeState, 'camSubtitles');
+					default:
+						var value:Dynamic = MusicBeatState.getVariables().get(name);
+						if (value == null && activeState != null) value = Reflect.getProperty(activeState, name);
+						return value;
+				}
+			};
+
+			var targetCamera:Dynamic = Std.isOfType(camera, String)
+				? resolveCamera(Std.string(camera))
+				: camera;
+			if (targetCamera == null || FlxG.cameras == null || FlxG.cameras.list == null)
+				return false;
+
+			return mikolka.vslice.ui.ObjectOrder.move(FlxG.cameras.list, targetCamera, position, resolveCamera);
+		});
+		set('setObjectOrder', function(object:Dynamic, position:Dynamic, ?group:Dynamic = null):Bool {
+			var activeState:Dynamic = MusicBeatState.getState();
+			var resolve = function(name:String):Dynamic {
+				var value:Dynamic = MusicBeatState.getVariables().get(name);
+				if (value == null && activeState != null) value = Reflect.getProperty(activeState, name);
+				#if LUA_ALLOWED
+				if (value == null) value = LuaUtils.getObjectDirectly(name);
+				#end
+				return value;
+			};
+			var obj:Dynamic = Std.isOfType(object, String) ? resolve(Std.string(object)) : object;
+			var container:Dynamic = group == null ? activeState : (Std.isOfType(group, String) ? (activeState == null ? null : Reflect.getProperty(activeState, Std.string(group))) : group);
+			return mikolka.vslice.ui.ObjectOrder.move(container, obj, position, resolve);
+		});
 		#if flxanimate
 		set('FlxAnimate', FlxAnimate);
 		#end
