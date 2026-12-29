@@ -153,57 +153,89 @@ class FreeplayHelpers
 	}
 
 	/**
-	 * Returns whether this pack wants Story Mode/Freeplay to stay locked
-	 * until the player has viewed the lore.
-	 *
-	 * pack.json:
-	 * {
-	 *     "lockStoryFreeplayUntilLore": true
-	 * }
+	 * Base Game owns the Story Mode / Freeplay lore lock.
+	 * A regular mod cannot disable this rule by supplying its own pack.json.
+	 * A currently loaded mod may opt out with "IndependentMod": true.
 	 */
 	public static function loreLockEnabled():Bool
 	{
-		if (!Paths.fileExists('pack.json', TEXT))
-			return false;
+		var basePack:Dynamic = null;
+		var activePack:Dynamic = null;
 
 		try
 		{
-			var packData:Dynamic = Json.parse(Paths.getTextFromFile('pack.json'));
-			return Reflect.hasField(packData, 'lockStoryFreeplayUntilLore')
-				&& Reflect.field(packData, 'lockStoryFreeplayUntilLore') == true;
+			// Read Base Game directly: Paths.getTextFromFile("pack.json")
+			// resolves the active mod first and is therefore not suitable here.
+			basePack = haxe.Json.parse(sys.io.File.getContent("assets/basegame/pack.json"));
 		}
 		catch (e:Dynamic)
 		{
-			trace('[LoreLock] Failed to read pack.json: ' + e);
+			trace('[LoreLock] Could not read assets/basegame/pack.json: ' + e);
 			return false;
 		}
+
+		var baseWantsLock:Bool =
+			basePack != null
+			&& Reflect.hasField(basePack, "lockStoryFreeplayUntilLore")
+			&& Reflect.field(basePack, "lockStoryFreeplayUntilLore") == true;
+
+		if (!baseWantsLock)
+			return false;
+
+		// Paths resolves pack.json from the currently active mod, if any.
+		// A normal mod has no effect on the Base Game lock.
+		if (Paths.fileExists("pack.json", TEXT))
+		{
+			try
+			{
+				activePack = Json.parse(Paths.getTextFromFile("pack.json"));
+			}
+			catch (e:Dynamic)
+			{
+				trace('[LoreLock] Could not read active pack.json: ' + e);
+			}
+		}
+
+		var isIndependentMod:Bool =
+			activePack != null
+			&& Reflect.hasField(activePack, "IndependentMod")
+			&& Reflect.field(activePack, "IndependentMod") == true;
+
+		if (isIndependentMod)
+		{
+			trace('[LoreLock] Base Game lore lock bypassed by IndependentMod.');
+			return false;
+		}
+
+		return true;
 	}
 
 	static function loreSaveKey():String
 	{
-		var packName:String = 'default';
-		if (Paths.fileExists('pack.json', TEXT))
+		// Lore progress belongs to Base Game, not to whichever regular mod
+		// happens to be active when the player views the lore.
+		var packName:String = "default";
+		try
 		{
-			try
+			var basePack:Dynamic =
+				Json.parse(sys.io.File.getContent("assets/basegame/pack.json"));
+
+			if (basePack != null && Reflect.hasField(basePack, "name"))
 			{
-				var packData:Dynamic = Json.parse(Paths.getTextFromFile('pack.json'));
-				if (Reflect.hasField(packData, 'name'))
-				{
-					var parsedName:String = Std.string(Reflect.field(packData, 'name'));
-					if (parsedName != null && parsedName.length > 0)
-						packName = parsedName;
-				}
+				var parsedName:String = Std.string(Reflect.field(basePack, "name"));
+				if (parsedName != null && parsedName.length > 0)
+					packName = parsedName;
 			}
-			catch (e:Dynamic) {}
+		}
+		catch (e:Dynamic)
+		{
+			trace('[LoreLock] Could not read Base Game pack name: ' + e);
 		}
 
-		// Keep the save key safe and separate for different packs.
-		// Do not use StringTools.replace() here: P-Slice's StringTools
-		// is mikolka.funkin.utils.StringTools and does not provide replace().
-		packName = packName.split(' ').join('_');
-		packName = packName.split('/').join('_');
-		packName = packName.split('\\\\').join('_');
-		return 'pslice_lore_viewed_' + packName;
+		packName = packName.split(" ").join("_");
+		packName = packName.split("/").join("_");
+		packName = packName.split("\\\\").join("_");
+		return "pslice_lore_viewed_" + packName;
 	}
 
 	public static function hasViewedLore():Bool
