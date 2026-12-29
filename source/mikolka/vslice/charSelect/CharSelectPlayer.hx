@@ -68,6 +68,18 @@ class CharSelectPlayer extends FlxAtlasSprite
         loadAtlas("charSelect/" + str + "Chill");
     }
 
+    // Not every registered playable character necessarily has a Character
+    // Select Chill atlas. Keep the selection screen alive when that optional
+    // preview asset is missing instead of passing an uninitialized atlas to
+    // playAnimation()/FlxAnimate.
+    if (!hasValidAtlas())
+    {
+      visible = false;
+      trace('Character Select preview atlas is missing for character: ' + str);
+      return;
+    }
+
+    visible = true;
     playAnimation("slidein", true, false, false);
 
     updateHitbox();
