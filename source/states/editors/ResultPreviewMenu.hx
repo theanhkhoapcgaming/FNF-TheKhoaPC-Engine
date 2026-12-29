@@ -4,6 +4,7 @@ package states.editors;
 import objects.AlphabetMenu;
 import mikolka.compatibility.VsliceOptions;
 import mikolka.vslice.results.ResultState;
+import mikolka.funkin.Scoring.ScoringRank;
 
 class ResultPreviewMenu extends MusicBeatState
 {
@@ -78,7 +79,7 @@ class ResultPreviewMenu extends MusicBeatState
 		PlayState.storyDifficulty = 2;
 		var results = new ResultState({
 			storyMode: true,
-			prevScoreRank: EXCELLENT,
+			prevScoreRank: ScoringRank.EXCELLENT,
 			title: "Cum Song Erect by Kawai Sprite",
 			songId: "cum",
 			difficultyId: "nightmare",

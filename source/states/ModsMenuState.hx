@@ -344,6 +344,17 @@ class ModsMenuState extends MusicBeatState
 			touchPad.alpha = 0.3;
 		#end
 
+		UIEditor.apply("mods-menu", "background", bg);
+		UIEditor.apply("mods-menu", "listBackground", bgList);
+		UIEditor.apply("mods-menu", "titleBackground", bgTitle);
+		UIEditor.apply("mods-menu", "descriptionBackground", bgDescription);
+		UIEditor.apply("mods-menu", "buttonsBackground", bgButtons);
+		UIEditor.apply("mods-menu", "icon", icon);
+		UIEditor.apply("mods-menu", "modName", modName);
+		UIEditor.apply("mods-menu", "modDescription", modDesc);
+		UIEditor.apply("mods-menu", "restartText", modRestartText);
+		UIEditor.createCustomElements(this, "mods-menu");
+		UIEditor.applyObjectOrder(this, "mods-menu");
 		super.create();
 	}
 
@@ -358,6 +369,7 @@ class ModsMenuState extends MusicBeatState
 
 	override function update(elapsed:Float)
 	{
+		UIEditor.updateCustomScript("mods-menu", elapsed);
 		if (controls.BACK && hoveringOnMods && !exiting)
 		{
 			exiting = true;
@@ -894,6 +906,8 @@ class ModsMenuState extends MusicBeatState
 		Mods.parseList();
 		Mods.loadTopMod();
 	}
+	override function destroy() { UIEditor.destroyCustomScript("mods-menu"); super.destroy(); }
+
 }
 
 class ModItem extends FlxSpriteGroup

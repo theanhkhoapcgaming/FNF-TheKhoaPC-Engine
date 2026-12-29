@@ -13,6 +13,7 @@ import flixel.util.FlxStringUtil;
 import flixel.addons.transition.FlxTransitionableState;
 import mikolka.vslice.StickerSubState;
 import options.OptionsState;
+import mikolka.vslice.ui.UIEditor;
 
 class PauseSubState extends MusicBeatSubstate
 {
@@ -221,7 +222,18 @@ class PauseSubState extends MusicBeatSubstate
 		add(button);
 		#end
 
+		UIEditor.apply("pause", "background", bg);
+		UIEditor.apply("pause", "levelInfo", levelInfo);
+		UIEditor.apply("pause", "levelDifficulty", levelDifficulty);
+		UIEditor.apply("pause", "blueballedText", blueballedTxt);
+		UIEditor.apply("pause", "practiceText", practiceText);
+		UIEditor.apply("pause", "chartingText", chartingText);
+		UIEditor.apply("pause", "missingTextBackground", missingTextBG);
+		UIEditor.apply("pause", "missingText", missingText);
+		for (i in 0...grpMenuShit.members.length) UIEditor.apply("pause", "menuItem_" + i, grpMenuShit.members[i]);
 		super.create();
+		UIEditor.createCustomElements(this, "pause");
+		UIEditor.applyObjectOrder(this, "pause");
 	}
 
 	function getPauseSong()
@@ -239,6 +251,7 @@ class PauseSubState extends MusicBeatSubstate
 
 	override function update(elapsed:Float)
 	{
+		UIEditor.updateCustomScript("pause", elapsed);
 		cantUnpause -= elapsed;
 		if (pauseMusic.volume < 0.5)
 			pauseMusic.volume += 0.01 * elapsed;
@@ -503,6 +516,7 @@ class PauseSubState extends MusicBeatSubstate
 
 	override function destroy()
 	{
+		UIEditor.destroyCustomScript("pause");
 		controls.isInSubstate = false;
 		pauseMusic.destroy();
 		super.destroy();

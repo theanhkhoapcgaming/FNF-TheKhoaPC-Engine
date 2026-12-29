@@ -5,6 +5,7 @@ import mikolka.vslice.components.crash.UserErrorSubstate;
 import backend.PsychCamera;
 import mikolka.compatibility.VsliceOptions;
 import mikolka.stages.EventLoader;
+import mikolka.stages.objects.StageSpotlight;
 import mikolka.vslice.StickerSubState;
 import mikolka.vslice.freeplay.FreeplayState;
 import backend.Highscore;
@@ -15,6 +16,10 @@ import backend.Rating;
 import flixel.FlxBasic;
 import flixel.FlxObject;
 import flixel.FlxSubState;
+import flixel.FlxSprite;
+import flixel.FlxCamera;
+import flixel.text.FlxText;
+import flixel.util.FlxColor;
 import flixel.util.FlxSort;
 import flixel.util.FlxStringUtil;
 import flixel.util.FlxSave;
@@ -23,6 +28,7 @@ import openfl.events.KeyboardEvent;
 import mikolka.funkin.Scoring;
 import mikolka.vslice.results.Tallies;
 import mikolka.vslice.results.ResultState;
+import mikolka.vslice.ui.UIEditor;
 import states.editors.ChartingState;
 import states.editors.CharacterEditorState;
 import substates.PauseSubState;
@@ -207,6 +213,9 @@ class PlayState extends MusicBeatState
 	public var luaTpadCam:FlxCamera;
 	public var camSubState:FlxCamera;
 	public var camDebug:FlxCamera;
+	public var camSubtitles:FlxCamera;
+	private var globalSubtitleText:FlxText = null;
+	private var globalSubtitleBackground:FlxSprite = null;
 	public var cameraSpeed:Float = 1;
 
 	public var songScore:Int = 0;
@@ -256,7 +265,10 @@ class PlayState extends MusicBeatState
 	// Lua shit
 	public static var instance:PlayState;
 
-	#if LUA_ALLOWED public var luaArray:Array<FunkinLua> = []; #end
+	#if LUA_ALLOWED
+	public var luaArray:Array<FunkinLua> = [];
+	private var luaOnDestroyCalled:Bool = false;
+	#end
 
 	#if (LUA_ALLOWED || HSCRIPT_ALLOWED)
 	private var luaDebugGroup:FlxTypedGroup<psychlua.DebugLuaText>;
@@ -332,32 +344,40 @@ class PlayState extends MusicBeatState
 		luaTpadCam = new FlxCamera();
 		camSubState = new FlxCamera();
 		camDebug = new FlxCamera();
+		camSubtitles = new FlxCamera();
 
 		// Fixed screen-space cameras for Custom SubState and custom Lua debug.
 		// Do not inherit gameplay camZoom or character-follow scroll.
 		camSubState.target = null;
 		camDebug.target = null;
+		camSubtitles.target = null;
 		camSubState.setPosition(0, 0);
 		camDebug.setPosition(0, 0);
+		camSubtitles.setPosition(0, 0);
 		camSubState.setSize(FlxG.width, FlxG.height);
 		camDebug.setSize(FlxG.width, FlxG.height);
+		camSubtitles.setSize(FlxG.width, FlxG.height);
 		camSubState.scroll.set(0, 0);
 		camDebug.scroll.set(0, 0);
+		camSubtitles.scroll.set(0, 0);
 		camSubState.zoom = 1;
 		camDebug.zoom = 1;
+		camSubtitles.zoom = 1;
 
 		camHUD.bgColor.alpha = 0;
 		camOther.bgColor.alpha = 0;
 		luaTpadCam.bgColor.alpha = 0;
 		camSubState.bgColor.alpha = 0;
 		camDebug.bgColor.alpha = 0;
+		camSubtitles.bgColor.alpha = 0;
 
-		// Keep the original camera order, then stack SubState and Debug above them.
+		// Keep existing camera order, then stack SubState, Debug, and Subtitles.
 		FlxG.cameras.add(camHUD, false);
 		FlxG.cameras.add(camOther, false);
 		FlxG.cameras.add(luaTpadCam, false);
 		FlxG.cameras.add(camSubState, false);
 		FlxG.cameras.add(camDebug, false);
+		FlxG.cameras.add(camSubtitles, false);
 
 		persistentUpdate = true;
 		persistentDraw = true;
@@ -424,6 +444,8 @@ class PlayState extends MusicBeatState
 		gfGroup = new FlxSpriteGroup(GF_X, GF_Y);
 
 		EventLoader.addstage(curStage);
+		// Register the Dadbattle Spotlight event handler for every stage, including custom stages.
+		new StageSpotlight(200, 0);
 		if (isPixelStage)
 			introSoundsSuffix = '-pixel';
 
@@ -696,9 +718,15 @@ class PlayState extends MusicBeatState
 
 		resetRPC();
 
-		stagesFunc(function(stage:BaseStage) stage.createPost());
+		stagesFunc(function(stage:BaseStage)
+		{
+			stage.createPost();
+			stage.registerLuaStageObjects();
+		});
 
 		callOnScripts('onCreatePost');
+		// Catch HUD elements created later in onCreatePost after lockUIscreen was called.
+		UIEditor.updatePlayStateScreen(this);
 
 		var splash:NoteSplash = new NoteSplash();
 		grpNoteSplashes.add(splash);
@@ -977,6 +1005,82 @@ class PlayState extends MusicBeatState
 		#end
 	}
 
+	/**
+	 * Displays a persistent, global subtitle owned by PlayState.
+	 */
+	public function triggerSubtitles(text:String, size:Int = 24, x:Null<Float> = null, y:Null<Float> = null, font:String = "", color:String = "WHITE", cameraName:String = "camSubtitles"):Bool
+	{
+		if (text == null || text.toLowerCase() == "clear")
+		{
+			clearSubtitles();
+			return true;
+		}
+		clearSubtitles();
+		if (size <= 0) size = 24;
+		var tint:FlxColor = FlxColor.WHITE;
+		if (color != null && color.trim().length > 0)
+		{
+			try tint = FlxColor.fromString(color) catch (e:Dynamic) {}
+		}
+		var fontPath:String = null;
+		if (font != null && font.trim().length > 0)
+		{
+			try fontPath = Paths.font(font) catch (e:Dynamic) {}
+		}
+		globalSubtitleText = new FlxText(0, 0, 0, text, size);
+		globalSubtitleText.setFormat(fontPath, size, tint, CENTER);
+		globalSubtitleText.scrollFactor.set(0, 0);
+		globalSubtitleText.updateHitbox();
+		var textX:Float = x == null ? (FlxG.width - globalSubtitleText.width) * 0.5 : x;
+		var textY:Float;
+		if (y != null) textY = y;
+		else if (ClientPrefs.data.downScroll)
+			textY = scoreTxt != null ? scoreTxt.y + scoreTxt.height + 12 : 90;
+		else
+			textY = healthBar != null ? healthBar.y - globalSubtitleText.height - 20 : FlxG.height - globalSubtitleText.height - 100;
+		globalSubtitleText.setPosition(textX, textY);
+		globalSubtitleBackground = new FlxSprite(textX - 16, textY - 8).makeGraphic(Std.int(Math.max(1, globalSubtitleText.width + 32)), Std.int(Math.max(1, globalSubtitleText.height + 16)), FlxColor.BLACK);
+		globalSubtitleBackground.alpha = 0.3;
+		globalSubtitleBackground.scrollFactor.set(0, 0);
+		var targetCamera:FlxCamera = camSubtitles;
+		if (cameraName != null)
+		{
+			switch (cameraName.toLowerCase())
+			{
+				case "camhud": targetCamera = camHUD;
+				case "camother": targetCamera = camOther;
+				case "camgame": targetCamera = camGame;
+				case "camsubstate": targetCamera = camSubState;
+				case "camdebug": targetCamera = camDebug;
+				case "camsubtitles" | "": targetCamera = camSubtitles;
+				default:
+					trace('[Subtitles] Unknown camera "' + cameraName + '", using camSubtitles.');
+					targetCamera = camSubtitles;
+			}
+		}
+		globalSubtitleBackground.cameras = [targetCamera];
+		globalSubtitleText.cameras = [targetCamera];
+		add(globalSubtitleBackground);
+		add(globalSubtitleText);
+		return true;
+	}
+
+	public function clearSubtitles():Void
+	{
+		if (globalSubtitleText != null)
+		{
+			remove(globalSubtitleText, true);
+			globalSubtitleText.destroy();
+			globalSubtitleText = null;
+		}
+		if (globalSubtitleBackground != null)
+		{
+			remove(globalSubtitleBackground, true);
+			globalSubtitleBackground.destroy();
+			globalSubtitleBackground = null;
+		}
+	}
+
 	public function startVideo(name:String, forMidSong:Bool = false, canSkip:Bool = true, loop:Bool = false, playOnLoad:Bool = true, legacyMode:Bool = false)
 	{
 		#if VIDEOS_ALLOWED
@@ -1162,6 +1266,10 @@ class PlayState extends MusicBeatState
 			canPause = true;
 			generateStaticArrows(0);
 			generateStaticArrows(1);
+			// Receptors are created after onCreate/onCreatePost. Apply the active
+			// logical-screen layout now, before publishing their defaultStrumX/Y
+			// values to Lua, so both receptors and spawned notes share the same origin.
+			UIEditor.updatePlayStateScreen(this);
 			for (i in 0...playerStrums.length)
 			{
 				setOnScripts('defaultPlayerStrumX' + i, playerStrums.members[i].x);
@@ -2142,6 +2250,10 @@ override public function update(elapsed:Float)
 
 	super.update(elapsed);
 
+	// Keep newly spawned notes/receptors and other PlayState objects aligned
+	// with the active lockUIscreen target while the song is running.
+	UIEditor.updatePlayStateScreen(this);
+
 	// Keep Custom SubState and custom Lua debug cameras fixed to the screen.
 	// They must NOT inherit gameplay camZoom, gameplay scroll, or character follow.
 	// scrollFactor belongs to the rendered sprites/groups, not to the camera.
@@ -2153,6 +2265,7 @@ override public function update(elapsed:Float)
 		traceCameraInfo("camOther", camOther);
 		traceCameraInfo("camSubState", camSubState);
 		traceCameraInfo("camDebug", camDebug);
+		traceCameraInfo("camSubtitles", camSubtitles);
 
 		for (i in 0...FlxG.cameras.list.length)
 		{
@@ -2160,7 +2273,8 @@ override public function update(elapsed:Float)
 			trace('[CameraDebug] listIndex=' + i
 				+ ', isOther=' + (listedCam == camOther)
 				+ ', isSubState=' + (listedCam == camSubState)
-				+ ', isDebug=' + (listedCam == camDebug));
+				+ ', isDebug=' + (listedCam == camDebug)
+				+ ', isSubtitles=' + (listedCam == camSubtitles));
 		}
 	}
 
@@ -2250,6 +2364,14 @@ override public function update(elapsed:Float)
 		camDebug.setSize(FlxG.width, FlxG.height);
 		camDebug.scroll.set(0, 0);
 		camDebug.zoom = 1;
+	}
+	if (camSubtitles != null)
+	{
+		camSubtitles.target = null;
+		camSubtitles.setPosition(0, 0);
+		camSubtitles.setSize(FlxG.width, FlxG.height);
+		camSubtitles.scroll.set(0, 0);
+		camSubtitles.zoom = 1;
 	}
 
 	if (camZooming)
@@ -2377,6 +2499,8 @@ override public function update(elapsed:Float)
 
 	setOnScripts('botPlay', cpuControlled);
 	callOnScripts('onUpdatePost', [elapsed]);
+	// Apply the active layout to HUD objects created by onUpdatePost in this same frame.
+	UIEditor.updatePlayStateScreen(this);
 
 	#if debug
 	if (FlxG.keys.justPressed.F1)
@@ -2402,8 +2526,15 @@ public dynamic function updateIconsScale(elapsed:Float)
 public dynamic function updateIconsPosition()
 {
 	var iconOffset:Int = 26;
-	iconP1.x = healthBar.barCenter + (150 * iconP1.scale.x - 150) / 2 - iconOffset;
-	iconP2.x = healthBar.barCenter - (150 * iconP2.scale.x) / 2 - iconOffset * 2;
+	// healthBar's rendered children have already been remapped by lockUIScreen.
+	// Recover its original logical center before calculating icon positions, then
+	// transform the resulting coordinates exactly once. This prevents the normal
+	// per-frame icon updater from undoing the locked layout or double-scaling it.
+	var originalBarCenter:Float = UIEditor.inverseTransformHUDX(healthBar.barCenter);
+	var iconP1X:Float = originalBarCenter + (150 * iconP1.scale.x - 150) / 2 - iconOffset;
+	var iconP2X:Float = originalBarCenter - (150 * iconP2.scale.x) / 2 - iconOffset * 2;
+	iconP1.x = UIEditor.transformHUDX(iconP1X);
+	iconP2.x = UIEditor.transformHUDX(iconP2X);
 }
 
 var iconsAnimations:Bool = true;
@@ -3307,6 +3438,20 @@ function moveToResultsScreen(isNewHighscore:Bool, scoreData:SaveScoreData, prevS
 	vocals.stop();
 	camHUD.alpha = 1;
 
+	// V-Slice Results is opened as a substate, so PlayState.destroy() does not
+	// run before it. Match the normal onDestroy lifecycle here, then restore
+	// the camHUD snapshot before the ResultState is constructed/opened.
+	#if LUA_ALLOWED
+	if (!luaOnDestroyCalled)
+	{
+		luaOnDestroyCalled = true;
+		for (lua in luaArray)
+			if (lua != null && !lua.closed) lua.call('onDestroy', []);
+	}
+	#end
+	UIEditor.restorePlayStateHUDScreen(this);
+	clearSubtitles();
+
 	var res:ResultState = new ResultState({
 		storyMode: isStoryMode,
 		songId: curSong,
@@ -4197,11 +4342,16 @@ override function destroy()
 	}
 
 	#if LUA_ALLOWED
-	for (lua in luaArray)
+	if (!luaOnDestroyCalled)
 	{
-		lua.call('onDestroy', []);
-		lua.stop();
+		luaOnDestroyCalled = true;
+		for (lua in luaArray)
+			if (lua != null && !lua.closed) lua.call('onDestroy', []);
 	}
+	// Also restore on non-results exits (pause/game-over/restart/quit).
+	UIEditor.restorePlayStateHUDScreen(this);
+	for (lua in luaArray)
+		if (lua != null) lua.stop();
 	luaArray = null;
 	FunkinLua.customFunctions.clear();
 	#end
@@ -4216,6 +4366,7 @@ override function destroy()
 
 	hscriptArray = null;
 	#end
+	clearSubtitles();
 	stagesFunc(function(stage:BaseStage) stage.destroy());
 
 	FlxG.stage.removeEventListener(KeyboardEvent.KEY_DOWN, onKeyPress);

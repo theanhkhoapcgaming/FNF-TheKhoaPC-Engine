@@ -16,7 +16,7 @@ class OutdatedState extends WarningState
 		\n
 		Thank you for Playing this Engine!";
 		super(guh,() ->{
-			CoolUtil.browserLoad("https://github.com/theanhkhoapcgaming/FNF-TheKhoaPC-Engine");
+			CoolUtil.browserLoad("https://gamebanana.com/mods/680136");
 			if(onExit != null) onExit();
 		},onExit,nextState);
 	}
@@ -28,13 +28,13 @@ class FlashingState extends WarningState{
 		final escape:String = controls.mobileC ? 'B' : 'ESCAPE';
 		var text = 	"Hey, watch out!\n
 			This Mod contains some flashing lights!\n
-			Press "+enter+" to Disable it! Or press "+escape+" to Ignore it!\n
+			But you can't turn off here... yet!\n
 			You've been warned!";
 		super(text,() ->{
 			#if LEGACY_PSYCH
-			ClientPrefs.flashing = false;
+			ClientPrefs.flashing = true;
 			#else
-			ClientPrefs.data.flashing = false;
+			ClientPrefs.data.flashing = true;
 			#end
 			ClientPrefs.saveSettings();
 		},() ->{},nextState);

@@ -83,7 +83,29 @@ class CreditsState extends MusicBeatState
 			["kawaisprite",			"kawaisprite",		"Composer of Friday Night Funkin'",							"https://x.com/kawaisprite",		"378FC7"],
 		];
 		
-		for(i in defaultList)
+		// Load translated base-game credits when available.
+		// File format matches the existing mod credits format:
+		// Name::Icon::Description::Link::BG Color
+		// A single field (or an empty line) is treated as a section heading/separator.
+		var localizedCreditsPath:String = 'data/credits_${ClientPrefs.data.language}.txt';
+		var selectedDefaultList:Array<Array<String>> = defaultList;
+		#if TRANSLATIONS_ALLOWED
+		if (Paths.fileExists(localizedCreditsPath, TEXT))
+		{
+			var translatedList:Array<Array<String>> = [];
+			var translatedLines:Array<String> = Paths.getTextFromFile(localizedCreditsPath).split('\n');
+			for (line in translatedLines)
+			{
+				var entry:Array<String> = line.replace('\r', '').replace('\\n', '\n').split('::');
+				if (entry.length == 1 || entry.length >= 5)
+					translatedList.push(entry);
+			}
+			if (translatedList.length > 0)
+				selectedDefaultList = translatedList;
+		}
+		#end
+
+		for(i in selectedDefaultList)
 			creditsStuff.push(i);
 	
 		for (i => credit in creditsStuff)

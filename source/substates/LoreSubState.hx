@@ -209,15 +209,31 @@ class LoreSubState extends MusicBeatSubstate
 		storyText = '';
 		characters = [];
 
-		if (!Paths.fileExists('data/lore.txt', TEXT))
+		// Ưu tiên file lore theo ngôn ngữ đang chọn (ví dụ: lore_vi-VN.txt).
+		// Nếu không có file bản dịch hoặc file đó rỗng, quay về lore.txt mặc định.
+		var selectedLanguage:String = ClientPrefs.data.language;
+		var localizedLorePath:String = 'data/lore_' + selectedLanguage + '.txt';
+		var lorePath:String = 'data/lore.txt';
+
+		if (selectedLanguage != null && selectedLanguage.length > 0
+			&& Paths.fileExists(localizedLorePath, TEXT))
 		{
-			trace('[Lore] data/lore.txt not found.');
+			var localizedText:String = Paths.getTextFromFile(localizedLorePath);
+			if (localizedText != null && HaxeStringTools.trim(localizedText).length > 0)
+				lorePath = localizedLorePath;
+		}
+
+		if (!Paths.fileExists(lorePath, TEXT))
+		{
+			trace('[Lore] ' + lorePath + ' not found (and no usable localized lore file was found).');
 			return;
 		}
 
-		var raw:String = Paths.getTextFromFile('data/lore.txt');
+		var raw:String = Paths.getTextFromFile(lorePath);
 		if (raw == null || raw.length == 0)
 			return;
+
+		trace('[Lore] Loaded: ' + lorePath);
 
 		var section:String = '';
 		for (rawLine in raw.split('\n'))
