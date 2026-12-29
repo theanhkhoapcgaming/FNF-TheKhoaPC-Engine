@@ -48,6 +48,8 @@ class PsychUIInputText extends FlxSpriteGroup
 	public var textObj:FlxText;
 	public var caret:FlxSprite;
 	public var onChange:String->String->Void;
+	/** Enables native OS text input (IME, Telex, etc.) for this field. */
+	public var useNativeTextInput:Bool = true;
 
 	public var fieldWidth(default, set):Int = 0;
 	public var maxLength(default, set):Int = 0;
@@ -59,6 +61,7 @@ class PsychUIInputText extends FlxSpriteGroup
 	public var customFilterPattern(default, set):EReg;
 
 	public var selectedFormat:FlxTextFormat = new FlxTextFormat(FlxColor.WHITE);
+	var _defaultInputFont:String;
 
 	public function new(x:Float = 0, y:Float = 0, wid:Int = 100, ?text:String = '', size:Int = 8)
 	{
@@ -67,6 +70,7 @@ class PsychUIInputText extends FlxSpriteGroup
 		this.behindText = new FlxSprite(1, 1).makeGraphic(1, 1, FlxColor.WHITE);
 		this.selection = new FlxSprite().makeGraphic(1, 1, FlxColor.WHITE);
 		this.textObj = new FlxText(1, 1, Math.max(1, wid - 2), '', size);
+		_defaultInputFont = this.textObj.font;
 		this.caret = new FlxSprite().makeGraphic(1, 1, FlxColor.WHITE);
 		add(this.bg);
 		add(this.behindText);
@@ -86,6 +90,7 @@ class PsychUIInputText extends FlxSpriteGroup
 		this.text = text;
 
 		FlxG.stage.addEventListener(KeyboardEvent.KEY_DOWN, onKeyDown);
+		FlxG.stage.window.onTextInput.add(onTextInput);
 	}
 	
 	public var selectIndex:Int = -1;
@@ -110,7 +115,8 @@ class PsychUIInputText extends FlxSpriteGroup
 		}
 
 		// Control key actions
-		if(e.controlKey)
+		// AltGr is reported as Ctrl+Alt on Windows; let it reach the OS IME.
+		if(e.controlKey && !e.altKey)
 		{
 			switch(flxKey)
 			{
@@ -216,6 +222,65 @@ class PsychUIInputText extends FlxSpriteGroup
 					}
 
 				default:
+			}
+			updateCaret();
+			return;
+		}
+
+		// Native text input is required for operating-system IMEs (for example,
+		// Vietnamese Telex). Key-down events are still used for navigation and
+		// editing commands, but printable characters must come from onTextInput
+		// or they would be inserted twice when an IME commits its composition.
+		if(useNativeTextInput)
+		{
+			switch(flxKey)
+			{
+				case LEFT:
+					if(!FlxG.keys.pressed.SHIFT) selectIndex = -1;
+					else if(selectIndex == -1) selectIndex = caretIndex;
+					caretIndex = Std.int(Math.max(0, caretIndex - 1));
+				case RIGHT:
+					if(!FlxG.keys.pressed.SHIFT) selectIndex = -1;
+					else if(selectIndex == -1) selectIndex = caretIndex;
+					caretIndex = Std.int(Math.min(text.length, caretIndex + 1));
+				case HOME:
+					if(!FlxG.keys.pressed.SHIFT) selectIndex = -1;
+					else if(selectIndex == -1) selectIndex = caretIndex;
+					caretIndex = 0;
+				case END:
+					if(!FlxG.keys.pressed.SHIFT) selectIndex = -1;
+					else if(selectIndex == -1) selectIndex = caretIndex;
+					caretIndex = text.length;
+				case INSERT:
+					inInsertMode = !inInsertMode;
+				case BACKSPACE:
+					if(selectIndex > -1 && selectIndex != caretIndex)
+						deleteSelection();
+					else if(caretIndex > 0)
+					{
+						var oldText:String = text;
+						text = text.substring(0, caretIndex - 1) + text.substring(caretIndex);
+						caretIndex--;
+						if(onChange != null) onChange(oldText, text);
+						if(broadcastInputTextEvent) PsychUIEventHandler.event(CHANGE_EVENT, this);
+					}
+				case DELETE:
+					if(selectIndex > -1 && selectIndex != caretIndex)
+						deleteSelection();
+					else if(caretIndex < text.length)
+					{
+						var oldText:String = text;
+						text = text.substring(0, caretIndex) + text.substring(caretIndex + 1);
+						if(onChange != null) onChange(oldText, text);
+						if(broadcastInputTextEvent) PsychUIEventHandler.event(CHANGE_EVENT, this);
+					}
+				case ESCAPE:
+					focusOn = null;
+				case ENTER:
+					onPressEnter(e);
+				default:
+					// Printable input is delivered by the native text-input signal.
+					return;
 			}
 			updateCaret();
 			return;
@@ -375,6 +440,38 @@ class PsychUIInputText extends FlxSpriteGroup
 		updateCaret();
 	}
 
+	/** Receives committed text from the OS, including IME-composed text. */
+	function onTextInput(input:String):Void
+	{
+		if(!useNativeTextInput || focusOn != this || input == null || input.length == 0) return;
+
+		var start:Int = caretIndex;
+		var end:Int = caretIndex;
+		if(selectIndex > -1 && selectIndex != caretIndex)
+		{
+			start = Std.int(Math.min(selectIndex, caretIndex));
+			end = Std.int(Math.max(selectIndex, caretIndex));
+		}
+
+		var insertion:String = filter(input);
+		var remainingLength:Int = maxLength > 0 ? maxLength - (text.length - (end - start)) : insertion.length;
+		if(maxLength > 0)
+			insertion = insertion.substr(0, Std.int(Math.max(0, remainingLength)));
+		if(insertion.length == 0) return;
+
+		var oldText:String = text;
+		var suffix:String = text.substring(end);
+		if(inInsertMode && start == end && suffix.length > 0)
+			suffix = suffix.substring(1);
+		text = text.substring(0, start) + insertion + suffix;
+		caretIndex = start + insertion.length;
+		selectIndex = -1;
+		_nextAccent = NONE;
+		if(onChange != null) onChange(oldText, text);
+		if(broadcastInputTextEvent) PsychUIEventHandler.event(CHANGE_EVENT, this);
+		updateCaret();
+	}
+
 	public dynamic function onPressEnter(e:KeyboardEvent)
 	{
 		FlxG.stage.window.textInputEnabled = false;
@@ -389,7 +486,10 @@ class PsychUIInputText extends FlxSpriteGroup
 			if(focusOn.unfocus != null) focusOn.unfocus();
 			focusOn.resetCaret();
 		}
-		return (focusOn = v);
+		focusOn = v;
+		if(FlxG.stage != null && FlxG.stage.window != null)
+			FlxG.stage.window.textInputEnabled = (v != null && v.useNativeTextInput);
+		return focusOn;
 	}
 
 	override function update(elapsed:Float)
@@ -403,7 +503,7 @@ class PsychUIInputText extends FlxSpriteGroup
 				if(!FlxG.keys.pressed.SHIFT) selectIndex = -1;
 				else if(selectIndex == -1) selectIndex = caretIndex;
 				focusOn = this;
-				FlxG.stage.window.textInputEnabled = true;
+				FlxG.stage.window.textInputEnabled = useNativeTextInput;
 				caretIndex = 0;
 				var lastBound:Float = 0;
 				var textObjX:Float = textObj.getScreenPosition(camera).x;
@@ -546,6 +646,7 @@ class PsychUIInputText extends FlxSpriteGroup
 		_boundaries = null;
 		if(focusOn == this) focusOn = null;
 		FlxG.stage.removeEventListener(KeyboardEvent.KEY_DOWN, onKeyDown);
+		FlxG.stage.window.onTextInput.remove(onTextInput);
 		super.destroy();
 	}
 
@@ -613,18 +714,40 @@ class PsychUIInputText extends FlxSpriteGroup
 		for (i in 0..._boundaries.length) _boundaries.pop();
 		v = filter(v);
 
+		// The engine's pixel font may not contain every Unicode glyph. Use the
+		// operating-system sans-serif font only while this input contains
+		// non-ASCII characters, leaving ordinary input and the rest of the UI
+		// with their original appearance.
+		var hasUnicode:Bool = false;
+		if(v != null)
+			for(i in 0...v.length)
+				if(v.charCodeAt(i) > 127)
+				{
+					hasUnicode = true;
+					break;
+				}
+		var inputFont:String = hasUnicode ? "_sans" : _defaultInputFont;
+		if(textObj.font != inputFont) textObj.font = inputFont;
+
 		textObj.text = '';
 		if(v != null && v.length > 0)
 		{
 			if(v.length > 1)
 			{
+				var displayText:String = '';
 				for (i in 0...v.length)
 				{
 					var toPrint:String = v.substr(i, 1);
 					if(toPrint == '\n') toPrint = ' ';
-					textObj.textField.appendText(!passwordMask ? toPrint : '*');
+					var displayChar:String = !passwordMask ? toPrint : '*';
+					displayText += displayChar;
+					textObj.textField.appendText(displayChar);
 					_boundaries.push(textObj.textField.textWidth);
 				}
+				// appendText updates the underlying TextField, but does not update
+				// FlxText's own text/cache. Assign the complete value through FlxText
+				// so the newly committed IME text is rendered immediately.
+				textObj.text = displayText;
 			}
 			else
 			{

@@ -18,6 +18,8 @@ class PsychUIDropDownMenu extends PsychUIInputText
 	public function new(x:Float, y:Float, list:Array<String>, callback:Int->String->Void, ?width:Float = 100)
 	{
 		super(x, y);
+		// Keep dropdown filtering/selection on its original key-based input path.
+		useNativeTextInput = false;
 		if(list == null) list = [];
 
 		_itemWidth = width - 2;
