@@ -1,0 +1,1923 @@
+diff --git a/source/backend/BaseStage.hx b/source/backend/BaseStage.hx
+index 52d15030dbe7d26359d5b03eb2c1c465eb4482b3..4e136b3b3032ec4d1e9434f7b1c7218cb5b62377 100644
+--- a/source/backend/BaseStage.hx
++++ b/source/backend/BaseStage.hx
+@@ -121,9 +121,47 @@ class BaseStage extends FlxBasic
+ 		}
+ 	}
+ 
++	/**
++	 * Exposes stage class fields containing FlxBasic objects to the shared
++	 * PlayState/Lua variable map. This is called after createPost(), so fields
++	 * assigned in either create() or createPost() are available to Lua.
++	 *
++	 * Only named class fields can receive their Haxe identifier automatically;
++	 * local variables inside create() have no runtime field name to discover.
++	 */
++	public function registerLuaStageObjects():Void
++	{
++		if (game == null || game.variables == null) return;
++
++		for (fieldName in Reflect.fields(this))
++		{
++			if (fieldName == null || fieldName.length == 0) continue;
++			var value:Dynamic = Reflect.field(this, fieldName);
++			if (value == null || !Std.isOfType(value, FlxBasic)) continue;
++
++			// Use the Haxe field identifier as the Lua tag (e.g. `santa`).
++			game.variables.set(fieldName, value);
++		}
++	}
++
+ 	public function getStageObject(name:String) //Objects can only be accessed *after* create(), use createPost() if you want to mess with them on init
+ 		return game.variables.get(name);
+ 
++	override public function destroy():Void
++	{
++		if (game != null && game.variables != null)
++		{
++			// Remove only aliases that still point to this stage's objects.
++			for (fieldName in Reflect.fields(this))
++			{
++				var value:Dynamic = Reflect.field(this, fieldName);
++				if (value != null && game.variables.exists(fieldName) && game.variables.get(fieldName) == value)
++					game.variables.remove(fieldName);
++			}
++		}
++		super.destroy();
++	}
++
+ 	//start/end callback functions
+ 	public function setStartCallback(myfn:Void->Void)
+ 	{
+diff --git a/source/backend/ui/PsychUIDropDownMenu.hx b/source/backend/ui/PsychUIDropDownMenu.hx
+index a84ee065ef2d628721fd548ec98b127564041d19..7820f6e50045a2b19cb5fa4a2a8b46099c44123d 100644
+--- a/source/backend/ui/PsychUIDropDownMenu.hx
++++ b/source/backend/ui/PsychUIDropDownMenu.hx
+@@ -18,6 +18,8 @@ class PsychUIDropDownMenu extends PsychUIInputText
+ 	public function new(x:Float, y:Float, list:Array<String>, callback:Int->String->Void, ?width:Float = 100)
+ 	{
+ 		super(x, y);
++		// Keep dropdown filtering/selection on its original key-based input path.
++		useNativeTextInput = false;
+ 		if(list == null) list = [];
+ 
+ 		_itemWidth = width - 2;
+diff --git a/source/backend/ui/PsychUIInputText.hx b/source/backend/ui/PsychUIInputText.hx
+index 4553d1d0cfb4a9daed528daf460bc33708e694bd..f09817df72b83ba67ab951a1137b17a1b0f8a74b 100644
+--- a/source/backend/ui/PsychUIInputText.hx
++++ b/source/backend/ui/PsychUIInputText.hx
+@@ -48,6 +48,8 @@ class PsychUIInputText extends FlxSpriteGroup
+ 	public var textObj:FlxText;
+ 	public var caret:FlxSprite;
+ 	public var onChange:String->String->Void;
++	/** Enables native OS text input (IME, Telex, etc.) for this field. */
++	public var useNativeTextInput:Bool = true;
+ 
+ 	public var fieldWidth(default, set):Int = 0;
+ 	public var maxLength(default, set):Int = 0;
+@@ -59,6 +61,7 @@ class PsychUIInputText extends FlxSpriteGroup
+ 	public var customFilterPattern(default, set):EReg;
+ 
+ 	public var selectedFormat:FlxTextFormat = new FlxTextFormat(FlxColor.WHITE);
++	var _defaultInputFont:String;
+ 
+ 	public function new(x:Float = 0, y:Float = 0, wid:Int = 100, ?text:String = '', size:Int = 8)
+ 	{
+@@ -67,6 +70,7 @@ class PsychUIInputText extends FlxSpriteGroup
+ 		this.behindText = new FlxSprite(1, 1).makeGraphic(1, 1, FlxColor.WHITE);
+ 		this.selection = new FlxSprite().makeGraphic(1, 1, FlxColor.WHITE);
+ 		this.textObj = new FlxText(1, 1, Math.max(1, wid - 2), '', size);
++		_defaultInputFont = this.textObj.font;
+ 		this.caret = new FlxSprite().makeGraphic(1, 1, FlxColor.WHITE);
+ 		add(this.bg);
+ 		add(this.behindText);
+@@ -86,6 +90,7 @@ class PsychUIInputText extends FlxSpriteGroup
+ 		this.text = text;
+ 
+ 		FlxG.stage.addEventListener(KeyboardEvent.KEY_DOWN, onKeyDown);
++		FlxG.stage.window.onTextInput.add(onTextInput);
+ 	}
+ 	
+ 	public var selectIndex:Int = -1;
+@@ -110,7 +115,8 @@ class PsychUIInputText extends FlxSpriteGroup
+ 		}
+ 
+ 		// Control key actions
+-		if(e.controlKey)
++		// AltGr is reported as Ctrl+Alt on Windows; let it reach the OS IME.
++		if(e.controlKey && !e.altKey)
+ 		{
+ 			switch(flxKey)
+ 			{
+@@ -221,6 +227,65 @@ class PsychUIInputText extends FlxSpriteGroup
+ 			return;
+ 		}
+ 
++		// Native text input is required for operating-system IMEs (for example,
++		// Vietnamese Telex). Key-down events are still used for navigation and
++		// editing commands, but printable characters must come from onTextInput
++		// or they would be inserted twice when an IME commits its composition.
++		if(useNativeTextInput)
++		{
++			switch(flxKey)
++			{
++				case LEFT:
++					if(!FlxG.keys.pressed.SHIFT) selectIndex = -1;
++					else if(selectIndex == -1) selectIndex = caretIndex;
++					caretIndex = Std.int(Math.max(0, caretIndex - 1));
++				case RIGHT:
++					if(!FlxG.keys.pressed.SHIFT) selectIndex = -1;
++					else if(selectIndex == -1) selectIndex = caretIndex;
++					caretIndex = Std.int(Math.min(text.length, caretIndex + 1));
++				case HOME:
++					if(!FlxG.keys.pressed.SHIFT) selectIndex = -1;
++					else if(selectIndex == -1) selectIndex = caretIndex;
++					caretIndex = 0;
++				case END:
++					if(!FlxG.keys.pressed.SHIFT) selectIndex = -1;
++					else if(selectIndex == -1) selectIndex = caretIndex;
++					caretIndex = text.length;
++				case INSERT:
++					inInsertMode = !inInsertMode;
++				case BACKSPACE:
++					if(selectIndex > -1 && selectIndex != caretIndex)
++						deleteSelection();
++					else if(caretIndex > 0)
++					{
++						var oldText:String = text;
++						text = text.substring(0, caretIndex - 1) + text.substring(caretIndex);
++						caretIndex--;
++						if(onChange != null) onChange(oldText, text);
++						if(broadcastInputTextEvent) PsychUIEventHandler.event(CHANGE_EVENT, this);
++					}
++				case DELETE:
++					if(selectIndex > -1 && selectIndex != caretIndex)
++						deleteSelection();
++					else if(caretIndex < text.length)
++					{
++						var oldText:String = text;
++						text = text.substring(0, caretIndex) + text.substring(caretIndex + 1);
++						if(onChange != null) onChange(oldText, text);
++						if(broadcastInputTextEvent) PsychUIEventHandler.event(CHANGE_EVENT, this);
++					}
++				case ESCAPE:
++					focusOn = null;
++				case ENTER:
++					onPressEnter(e);
++				default:
++					// Printable input is delivered by the native text-input signal.
++					return;
++			}
++			updateCaret();
++			return;
++		}
++
+ 		static final ignored:Array<FlxKey> = [SHIFT, CONTROL, ESCAPE];
+ 		if(ignored.contains(flxKey)) return;
+ 
+@@ -375,6 +440,38 @@ class PsychUIInputText extends FlxSpriteGroup
+ 		updateCaret();
+ 	}
+ 
++	/** Receives committed text from the OS, including IME-composed text. */
++	function onTextInput(input:String):Void
++	{
++		if(!useNativeTextInput || focusOn != this || input == null || input.length == 0) return;
++
++		var start:Int = caretIndex;
++		var end:Int = caretIndex;
++		if(selectIndex > -1 && selectIndex != caretIndex)
++		{
++			start = Std.int(Math.min(selectIndex, caretIndex));
++			end = Std.int(Math.max(selectIndex, caretIndex));
++		}
++
++		var insertion:String = filter(input);
++		var remainingLength:Int = maxLength > 0 ? maxLength - (text.length - (end - start)) : insertion.length;
++		if(maxLength > 0)
++			insertion = insertion.substr(0, Std.int(Math.max(0, remainingLength)));
++		if(insertion.length == 0) return;
++
++		var oldText:String = text;
++		var suffix:String = text.substring(end);
++		if(inInsertMode && start == end && suffix.length > 0)
++			suffix = suffix.substring(1);
++		text = text.substring(0, start) + insertion + suffix;
++		caretIndex = start + insertion.length;
++		selectIndex = -1;
++		_nextAccent = NONE;
++		if(onChange != null) onChange(oldText, text);
++		if(broadcastInputTextEvent) PsychUIEventHandler.event(CHANGE_EVENT, this);
++		updateCaret();
++	}
++
+ 	public dynamic function onPressEnter(e:KeyboardEvent)
+ 	{
+ 		FlxG.stage.window.textInputEnabled = false;
+@@ -389,7 +486,10 @@ class PsychUIInputText extends FlxSpriteGroup
+ 			if(focusOn.unfocus != null) focusOn.unfocus();
+ 			focusOn.resetCaret();
+ 		}
+-		return (focusOn = v);
++		focusOn = v;
++		if(FlxG.stage != null && FlxG.stage.window != null)
++			FlxG.stage.window.textInputEnabled = (v != null && v.useNativeTextInput);
++		return focusOn;
+ 	}
+ 
+ 	override function update(elapsed:Float)
+@@ -403,7 +503,7 @@ class PsychUIInputText extends FlxSpriteGroup
+ 				if(!FlxG.keys.pressed.SHIFT) selectIndex = -1;
+ 				else if(selectIndex == -1) selectIndex = caretIndex;
+ 				focusOn = this;
+-				FlxG.stage.window.textInputEnabled = true;
++				FlxG.stage.window.textInputEnabled = useNativeTextInput;
+ 				caretIndex = 0;
+ 				var lastBound:Float = 0;
+ 				var textObjX:Float = textObj.getScreenPosition(camera).x;
+@@ -546,6 +646,7 @@ class PsychUIInputText extends FlxSpriteGroup
+ 		_boundaries = null;
+ 		if(focusOn == this) focusOn = null;
+ 		FlxG.stage.removeEventListener(KeyboardEvent.KEY_DOWN, onKeyDown);
++		FlxG.stage.window.onTextInput.remove(onTextInput);
+ 		super.destroy();
+ 	}
+ 
+@@ -613,18 +714,40 @@ class PsychUIInputText extends FlxSpriteGroup
+ 		for (i in 0..._boundaries.length) _boundaries.pop();
+ 		v = filter(v);
+ 
++		// The engine's pixel font may not contain every Unicode glyph. Use the
++		// operating-system sans-serif font only while this input contains
++		// non-ASCII characters, leaving ordinary input and the rest of the UI
++		// with their original appearance.
++		var hasUnicode:Bool = false;
++		if(v != null)
++			for(i in 0...v.length)
++				if(v.charCodeAt(i) > 127)
++				{
++					hasUnicode = true;
++					break;
++				}
++		var inputFont:String = hasUnicode ? "_sans" : _defaultInputFont;
++		if(textObj.font != inputFont) textObj.font = inputFont;
++
+ 		textObj.text = '';
+ 		if(v != null && v.length > 0)
+ 		{
+ 			if(v.length > 1)
+ 			{
++				var displayText:String = '';
+ 				for (i in 0...v.length)
+ 				{
+ 					var toPrint:String = v.substr(i, 1);
+ 					if(toPrint == '\n') toPrint = ' ';
+-					textObj.textField.appendText(!passwordMask ? toPrint : '*');
++					var displayChar:String = !passwordMask ? toPrint : '*';
++					displayText += displayChar;
++					textObj.textField.appendText(displayChar);
+ 					_boundaries.push(textObj.textField.textWidth);
+ 				}
++				// appendText updates the underlying TextField, but does not update
++				// FlxText's own text/cache. Assign the complete value through FlxText
++				// so the newly committed IME text is rendered immediately.
++				textObj.text = displayText;
+ 			}
+ 			else
+ 			{
+diff --git a/source/mikolka/compatibility/freeplay/FreeplayHelpers.hx b/source/mikolka/compatibility/freeplay/FreeplayHelpers.hx
+index b3648da24df31f3131442d4e12684bfb9109f83c..1ce37760ebb5ad380b2da24ca7e17f2201153aa3 100644
+--- a/source/mikolka/compatibility/freeplay/FreeplayHelpers.hx
++++ b/source/mikolka/compatibility/freeplay/FreeplayHelpers.hx
+@@ -153,57 +153,89 @@ class FreeplayHelpers
+ 	}
+ 
+ 	/**
+-	 * Returns whether this pack wants Story Mode/Freeplay to stay locked
+-	 * until the player has viewed the lore.
+-	 *
+-	 * pack.json:
+-	 * {
+-	 *     "lockStoryFreeplayUntilLore": true
+-	 * }
++	 * Base Game owns the Story Mode / Freeplay lore lock.
++	 * A regular mod cannot disable this rule by supplying its own pack.json.
++	 * A currently loaded mod may opt out with "IndependentMod": true.
+ 	 */
+ 	public static function loreLockEnabled():Bool
+ 	{
+-		if (!Paths.fileExists('pack.json', TEXT))
+-			return false;
++		var basePack:Dynamic = null;
++		var activePack:Dynamic = null;
+ 
+ 		try
+ 		{
+-			var packData:Dynamic = Json.parse(Paths.getTextFromFile('pack.json'));
+-			return Reflect.hasField(packData, 'lockStoryFreeplayUntilLore')
+-				&& Reflect.field(packData, 'lockStoryFreeplayUntilLore') == true;
++			// Read Base Game directly: Paths.getTextFromFile("pack.json")
++			// resolves the active mod first and is therefore not suitable here.
++			basePack = haxe.Json.parse(sys.io.File.getContent("assets/basegame/pack.json"));
+ 		}
+ 		catch (e:Dynamic)
+ 		{
+-			trace('[LoreLock] Failed to read pack.json: ' + e);
++			trace('[LoreLock] Could not read assets/basegame/pack.json: ' + e);
++			return false;
++		}
++
++		var baseWantsLock:Bool =
++			basePack != null
++			&& Reflect.hasField(basePack, "lockStoryFreeplayUntilLore")
++			&& Reflect.field(basePack, "lockStoryFreeplayUntilLore") == true;
++
++		if (!baseWantsLock)
++			return false;
++
++		// Paths resolves pack.json from the currently active mod, if any.
++		// A normal mod has no effect on the Base Game lock.
++		if (Paths.fileExists("pack.json", TEXT))
++		{
++			try
++			{
++				activePack = Json.parse(Paths.getTextFromFile("pack.json"));
++			}
++			catch (e:Dynamic)
++			{
++				trace('[LoreLock] Could not read active pack.json: ' + e);
++			}
++		}
++
++		var isIndependentMod:Bool =
++			activePack != null
++			&& Reflect.hasField(activePack, "IndependentMod")
++			&& Reflect.field(activePack, "IndependentMod") == true;
++
++		if (isIndependentMod)
++		{
++			trace('[LoreLock] Base Game lore lock bypassed by IndependentMod.');
+ 			return false;
+ 		}
++
++		return true;
+ 	}
+ 
+ 	static function loreSaveKey():String
+ 	{
+-		var packName:String = 'default';
+-		if (Paths.fileExists('pack.json', TEXT))
++		// Lore progress belongs to Base Game, not to whichever regular mod
++		// happens to be active when the player views the lore.
++		var packName:String = "default";
++		try
+ 		{
+-			try
++			var basePack:Dynamic =
++				Json.parse(sys.io.File.getContent("assets/basegame/pack.json"));
++
++			if (basePack != null && Reflect.hasField(basePack, "name"))
+ 			{
+-				var packData:Dynamic = Json.parse(Paths.getTextFromFile('pack.json'));
+-				if (Reflect.hasField(packData, 'name'))
+-				{
+-					var parsedName:String = Std.string(Reflect.field(packData, 'name'));
+-					if (parsedName != null && parsedName.length > 0)
+-						packName = parsedName;
+-				}
++				var parsedName:String = Std.string(Reflect.field(basePack, "name"));
++				if (parsedName != null && parsedName.length > 0)
++					packName = parsedName;
+ 			}
+-			catch (e:Dynamic) {}
++		}
++		catch (e:Dynamic)
++		{
++			trace('[LoreLock] Could not read Base Game pack name: ' + e);
+ 		}
+ 
+-		// Keep the save key safe and separate for different packs.
+-		// Do not use StringTools.replace() here: P-Slice's StringTools
+-		// is mikolka.funkin.utils.StringTools and does not provide replace().
+-		packName = packName.split(' ').join('_');
+-		packName = packName.split('/').join('_');
+-		packName = packName.split('\\\\').join('_');
+-		return 'pslice_lore_viewed_' + packName;
++		packName = packName.split(" ").join("_");
++		packName = packName.split("/").join("_");
++		packName = packName.split("\\\\").join("_");
++		return "pslice_lore_viewed_" + packName;
+ 	}
+ 
+ 	public static function hasViewedLore():Bool
+diff --git a/source/mikolka/stages/erect/MainStageErect.hx b/source/mikolka/stages/erect/MainStageErect.hx
+index 734524f01ec01a406599bd3d90c541ac10e75cf7..e2c778d6c44a769ac7c4e16556a8fbaaebc46ab6 100644
+--- a/source/mikolka/stages/erect/MainStageErect.hx
++++ b/source/mikolka/stages/erect/MainStageErect.hx
+@@ -4,7 +4,6 @@ import mikolka.stages.scripts.PicoCapableStage;
+ import mikolka.compatibility.VsliceOptions;
+ import openfl.display.BlendMode;
+ import shaders.AdjustColorShader;
+-import mikolka.stages.objects.StageSpotlight;
+ #if !LEGACY_PSYCH
+ import objects.Character;
+ import objects.Note;
+@@ -15,7 +14,6 @@ class MainStageErect extends BaseStage {
+ 	var peeps:BGSprite;
+ 	override function create()
+ 	{
+-        new StageSpotlight(200,-50);
+ 		var bg:FlxSprite = FunkinTools.makeSolidColor(new FlxSprite(-500,-1000), 2400, 2000, 0xFF222026);
+ 		add(bg);
+ 
+diff --git a/source/mikolka/stages/objects/StageSpotlight.hx b/source/mikolka/stages/objects/StageSpotlight.hx
+index 41e2387d4d3b20b1a46a5a1c27e3622ea85b022d..f75a3f751e7da148a476be83dfc6c9390c5e0a25 100644
+--- a/source/mikolka/stages/objects/StageSpotlight.hx
++++ b/source/mikolka/stages/objects/StageSpotlight.hx
+@@ -5,11 +5,21 @@ import objects.Character;
+ #end
+ 
+ class StageSpotlight extends BaseStage{
++    static function trimCoordinate(value:String):String
++    {
++        var start = 0;
++        var end = value.length;
++        while (start < end && value.charCodeAt(start) <= 32) start++;
++        while (end > start && value.charCodeAt(end - 1) <= 32) end--;
++        return value.substring(start, end);
++    }
++
+     var dadbattleBlack:BGSprite;
+ 	var dadbattleLight:BGSprite;
+ 	var dadbattleFog:DadBattleFog;
+     var X:Int;
+     var Y:Int;
++    var spotlightEnabled:Bool = false;
+     public function new(X:Int,Y:Int) {
+         super();
+         this.X = X;
+@@ -48,6 +58,9 @@ class StageSpotlight extends BaseStage{
+             switch(eventName)
+             {
+                 case "Dadbattle Spotlight":
++                    // The handler is registered globally, but only allocates these objects
++                    // when this song actually contains a Dadbattle Spotlight event.
++                    if (dadbattleBlack == null || dadbattleLight == null || dadbattleFog == null) return;
+                     if(flValue1 == null) flValue1 = 0;
+                     var val:Int = Math.round(flValue1);
+     
+@@ -59,23 +72,55 @@ class StageSpotlight extends BaseStage{
+                                 dadbattleBlack.visible = true;
+                                 dadbattleLight.visible = true;
+                                 dadbattleFog.visible = true;
+-                                defaultCamZoom += 0.12;
++                                if (!spotlightEnabled)
++                                {
++                                    defaultCamZoom += 0.12;
++                                    spotlightEnabled = true;
++                                }
+                             }
+     
+-                            var who:Character = dad;
+-                            if(val > 2) who = boyfriend;
+-                            //2 only targets dad
++                            // Value 2 is an optional offset from the selected character, not an absolute position.
++                            // Format: "x,y" or "(x,y)". Positive X moves right; positive Y moves down.
++                            var offsetX:Float = 0;
++                            var offsetY:Float = 0;
++                            var customOffset = value2 == null ? "" : trimCoordinate(value2);
++                            if (customOffset.length > 0)
++                            {
++                                if (customOffset.charAt(0) == "(") customOffset = customOffset.substring(1);
++                                if (customOffset.length > 0 && customOffset.charAt(customOffset.length - 1) == ")")
++                                    customOffset = customOffset.substring(0, customOffset.length - 1);
++                                var offsets = customOffset.split(",");
++                                if (offsets.length == 2)
++                                {
++                                    var parsedX = Std.parseFloat(trimCoordinate(offsets[0]));
++                                    var parsedY = Std.parseFloat(trimCoordinate(offsets[1]));
++                                    if (!Math.isNaN(parsedX) && !Math.isNaN(parsedY))
++                                    {
++                                        offsetX = parsedX;
++                                        offsetY = parsedY;
++                                    }
++                                }
++                            }
++
++                            var who:Character = val > 2 ? boyfriend : dad;
++                            var targetX:Float = who.getGraphicMidpoint().x + offsetX;
++                            var targetY:Float = who.y + who.height + 50 + offsetY;
++
+                             dadbattleLight.alpha = 0;
+                             new FlxTimer().start(0.12, function(tmr:FlxTimer) {
+                                 dadbattleLight.alpha = 0.375;
+                             });
+-                            dadbattleLight.setPosition(who.getGraphicMidpoint().x - dadbattleLight.width / 2, who.y + who.height - dadbattleLight.height + 50);
++                            dadbattleLight.setPosition(targetX - dadbattleLight.width / 2, targetY - dadbattleLight.height);
+                             FlxTween.tween(dadbattleFog, {alpha: 0.7}, 1.5, {ease: FlxEase.quadInOut});
+     
+                         default:
+                             dadbattleBlack.visible = false;
+                             dadbattleLight.visible = false;
+-                            defaultCamZoom -= 0.12;
++                            if (spotlightEnabled)
++                            {
++                                defaultCamZoom -= 0.12;
++                                spotlightEnabled = false;
++                            }
+                             FlxTween.tween(dadbattleFog, {alpha: 0}, 0.7, {onComplete: function(twn:FlxTween) dadbattleFog.visible = false});
+                     }
+             }
+diff --git a/source/mikolka/stages/standard/StageWeek1.hx b/source/mikolka/stages/standard/StageWeek1.hx
+index ac1a6c7074e704fd8b761cbb32d5c560ca84e3dd..c96944d6e65006d499f4a86a93f9f0023980943f 100644
+--- a/source/mikolka/stages/standard/StageWeek1.hx
++++ b/source/mikolka/stages/standard/StageWeek1.hx
+@@ -1,7 +1,6 @@
+ package mikolka.stages.standard;
+ 
+ import mikolka.vslice.StickerSubState;
+-import mikolka.stages.objects.StageSpotlight;
+ import mikolka.compatibility.VsliceOptions;
+ #if !LEGACY_PSYCH
+ import objects.Character;
+@@ -38,6 +37,5 @@ class StageWeek1 extends BaseStage
+ 			stageCurtains.updateHitbox();
+ 			add(stageCurtains);
+ 		}
+-		new StageSpotlight(200,0);
+ 	}
+ }
+\ No newline at end of file
+diff --git a/source/mikolka/vslice/charSelect/CharSelectPlayer.hx b/source/mikolka/vslice/charSelect/CharSelectPlayer.hx
+index a9587423fb169589e2520a819e1fd78d7ff103dc..d1f70c1b479fa0ad8e2004042ef7e7af0e6cd45f 100644
+--- a/source/mikolka/vslice/charSelect/CharSelectPlayer.hx
++++ b/source/mikolka/vslice/charSelect/CharSelectPlayer.hx
+@@ -68,6 +68,18 @@ class CharSelectPlayer extends FlxAtlasSprite
+         loadAtlas("charSelect/" + str + "Chill");
+     }
+ 
++    // Not every registered playable character necessarily has a Character
++    // Select Chill atlas. Keep the selection screen alive when that optional
++    // preview asset is missing instead of passing an uninitialized atlas to
++    // playAnimation()/FlxAnimate.
++    if (!hasValidAtlas())
++    {
++      visible = false;
++      trace('Character Select preview atlas is missing for character: ' + str);
++      return;
++    }
++
++    visible = true;
+     playAnimation("slidein", true, false, false);
+ 
+     updateHitbox();
+diff --git a/source/mikolka/vslice/results/ResultState.hx b/source/mikolka/vslice/results/ResultState.hx
+index 5f1b37adab5b54df43409094d6b5da99f7502392..029986b7923486106722fbcd3283930cc7dfa0a6 100644
+--- a/source/mikolka/vslice/results/ResultState.hx
++++ b/source/mikolka/vslice/results/ResultState.hx
+@@ -1,6 +1,7 @@
+ package mikolka.vslice.results;
+ 
+ import mikolka.funkin.custom.mobile.MobileScaleMode;
++import mikolka.vslice.ui.UIEditor;
+ import haxe.Exception;
+ import mikolka.compatibility.ModsHelper;
+ import mikolka.compatibility.VsliceOptions;
+@@ -496,7 +497,15 @@ class ResultState extends MusicBeatSubState
+ 
+     refresh();
+ 
++    UIEditor.apply("results", "backgroundFlash", bgFlash);
++    UIEditor.apply("results", "resultsAnimation", resultsAnim);
++    UIEditor.apply("results", "ratingsPopin", ratingsPopin);
++    UIEditor.apply("results", "scorePopin", scorePopin);
++    UIEditor.apply("results", "highscoreNew", highscoreNew);
++    UIEditor.apply("results", "rankBackground", rankBg);
+     super.create();
++    UIEditor.createCustomElements(this, "results");
++    UIEditor.applyObjectOrder(this, "results");
+   }
+ 
+   function getMusicPath(playerCharacter:Null<PlayableCharacter>, rank:ScoringRank):String
+@@ -830,6 +839,7 @@ class ResultState extends MusicBeatSubState
+ 
+   override function update(elapsed:Float):Void
+   {
++    UIEditor.updateCustomScript("results", elapsed);
+     maskShaderDifficulty.swagSprX = difficulty.x;
+ 
+     if (movingSongStuff)
+@@ -965,6 +975,8 @@ class ResultState extends MusicBeatSubState
+     if (HapticUtil.hapticsAvailable) handleAnimationVibrations();
+     super.update(elapsed);
+   }
++  override function destroy():Void { UIEditor.destroyCustomScript("results"); super.destroy(); }
++
+ }
+ 
+ typedef ResultsStateParams =
+diff --git a/source/mikolka/vslice/ui/ObjectOrder.hx b/source/mikolka/vslice/ui/ObjectOrder.hx
+new file mode 100644
+index 0000000000000000000000000000000000000000..7b2f7429e768b54cfbc069ff9ea29907234133c5
+--- /dev/null
++++ b/source/mikolka/vslice/ui/ObjectOrder.hx
+@@ -0,0 +1,46 @@
++package mikolka.vslice.ui;
++
++/** Shared relative/numeric ordering helper for HScript and Lua. */
++class ObjectOrder
++{
++    static inline var PREFIX:String = "__PSLICE_OBJECT_ORDER__:";
++    public static inline function under(target:String):String return PREFIX + "under:" + target;
++    public static inline function below(target:String):String return under(target);
++    public static inline function above(target:String):String return PREFIX + "above:" + target;
++    public static inline function over(target:String):String return above(target);
++    public static function isRelative(value:Dynamic):Bool
++        return Std.isOfType(value, String) && (cast(value, String).indexOf(PREFIX) == 0);
++
++    public static function move(container:Dynamic, object:Dynamic, position:Dynamic, resolver:String->Dynamic):Bool
++    {
++        if (container == null || object == null) return false;
++        var list:Array<Dynamic> = null;
++        if (Std.isOfType(container, Array)) list = cast container;
++        else {
++            var members:Dynamic = Reflect.getProperty(container, "members");
++            if (members != null && Std.isOfType(members, Array)) list = cast members;
++        }
++        if (list == null) return false;
++        var from:Int = list.indexOf(object);
++        if (from < 0) return false;
++        var destination:Int = 0;
++        var relative:Bool = isRelative(position);
++        if (relative) {
++            var body:String = (cast position:String).substr(PREFIX.length);
++            var split:Int = body.indexOf(":");
++            if (split < 0 || resolver == null) return false;
++            var mode:String = body.substr(0, split);
++            var target:Dynamic = resolver(body.substr(split + 1));
++            var targetIndex:Int = list.indexOf(target);
++            if (targetIndex < 0 || target == object) return false;
++            destination = targetIndex + (mode == "above" ? 1 : 0);
++        } else if (Std.isOfType(position, Int) || Std.isOfType(position, Float)) destination = Std.int(position);
++        else return false;
++        list.splice(from, 1);
++        if (relative && from < destination) destination--;
++        if (destination < 0) destination = 0;
++        if (destination > list.length) destination = list.length;
++        list.insert(destination, object);
++        return true;
++    }
++}
+diff --git a/source/mikolka/vslice/ui/UIEditor.hx b/source/mikolka/vslice/ui/UIEditor.hx
+index 515d70d0cf40add4d3354ebb5208354420540956..25df155c585205b765169f48902eed4a41533f65 100644
+--- a/source/mikolka/vslice/ui/UIEditor.hx
++++ b/source/mikolka/vslice/ui/UIEditor.hx
+@@ -14,8 +14,9 @@ import psychlua.HScript;
+ #end
+ 
+ /**
+- * Declarative UI layouts and optional per-provider HScript custom UI overrides.
+- * Base Game is preferred when globally mounted; enabled mods are fallback providers.
++ * Codename-style State scripts and declarative UI layouts.
++ * State .hx files take priority over JSON; Base Game and enabled mods are
++ * searched using the same provider order as the existing UIEditor layouts.
+  */
+ class UIEditor
+ {
+@@ -23,7 +24,13 @@ class UIEditor
+     static var missing:Map<String, Bool> = new Map<String, Bool>();
+     static var registeredElements:Map<String, Map<String, FlxSprite>> = new Map<String, Map<String, FlxSprite>>();
+     static var registeredOrder:Map<String, Array<String>> = new Map<String, Array<String>>();
++    static var stateScriptPaths:Map<String, String> = new Map<String, String>();
++    static var stateScriptChecked:Map<String, Bool> = new Map<String, Bool>();
+     #if HSCRIPT_ALLOWED
++    // Codename-style State scripts attached to existing P-Slice states.
++    static var stateModules:Map<String, HScript> = new Map<String, HScript>();
++
++    // Legacy JSON-declared custom-script support is kept intact.
+     static var customScripts:Map<String, HScript> = new Map<String, HScript>();
+     static var customStates:Map<String, flixel.FlxState> = new Map<String, flixel.FlxState>();
+     static var customHiddenSprites:Map<String, Array<Dynamic>> = new Map<String, Array<Dynamic>>();
+@@ -37,10 +44,17 @@ class UIEditor
+         missing = new Map<String, Bool>();
+         registeredElements = new Map<String, Map<String, FlxSprite>>();
+         registeredOrder = new Map<String, Array<String>>();
++        stateScriptPaths = new Map<String, String>();
++        stateScriptChecked = new Map<String, Bool>();
+         #if HSCRIPT_ALLOWED
++        var activeModuleScreens:Array<String> = [];
++        for (screen in stateModules.keys()) activeModuleScreens.push(screen);
++        for (screen in activeModuleScreens) destroyStateModule(screen);
++
+         var activeScreens:Array<String> = [];
+         for (screen in customScripts.keys()) activeScreens.push(screen);
+         for (screen in activeScreens) destroyCustomScript(screen);
++        stateModules = new Map<String, HScript>();
+         customScripts = new Map<String, HScript>();
+         customStates = new Map<String, flixel.FlxState>();
+         customHiddenSprites = new Map<String, Array<Dynamic>>();
+@@ -62,6 +76,77 @@ class UIEditor
+         }
+     }
+ 
++    /** Codename-style State script names for the existing P-Slice menu states. */
++    static function getStateScriptNames(screen:String):Array<String>
++    {
++        return switch (screen)
++        {
++            case "freeplay": ["FreeplayState"];
++            case "main-menu": ["MainMenuState", "DesktopMenuState"];
++            case "story-menu": ["StoryMenuState"];
++            case "title": ["TitleState"];
++            case "credits": ["CreditsState"];
++            case "options": ["OptionsState"];
++            case "mods-menu": ["ModsMenuState"];
++            case "pause": ["PauseSubState"];
++            case "results": ["ResultState"];
++            default: [];
++        }
++    }
++
++    /**
++     * Search State scripts across all providers before resolving any JSON.
++     * Therefore a matching .hx always wins over JSON, regardless of provider.
++     */
++    static function resolveStateScriptPath(screen:String):String
++    {
++        if (stateScriptChecked.exists(screen)) return stateScriptPaths.get(screen);
++
++        var names:Array<String> = getStateScriptNames(screen);
++        if (names.length == 0)
++        {
++            stateScriptChecked.set(screen, true);
++            stateScriptPaths.set(screen, null);
++            return null;
++        }
++
++        if (Mods.getGlobalMods().contains(Mods.BASE_GAME_ID))
++        {
++            for (name in names)
++            {
++                var basePath:String = BaseGame.path("uieditor/" + name + ".hx");
++                if (NativeFileSystem.exists(basePath))
++                {
++                    stateScriptChecked.set(screen, true);
++                    stateScriptPaths.set(screen, basePath);
++                    return basePath;
++                }
++            }
++        }
++
++        var enabledMods:Array<String> = Mods.parseList().enabled;
++        if (enabledMods != null)
++        {
++            for (mod in enabledMods)
++            {
++                if (Mods.isBaseGameFolder(mod)) continue;
++                for (name in names)
++                {
++                    var modPath:String = Paths.mods(mod + "/uieditor/" + name + ".hx");
++                    if (NativeFileSystem.exists(modPath))
++                    {
++                        stateScriptChecked.set(screen, true);
++                        stateScriptPaths.set(screen, modPath);
++                        return modPath;
++                    }
++                }
++            }
++        }
++        stateScriptChecked.set(screen, true);
++        stateScriptPaths.set(screen, null);
++        return null;
++    }
++
+     static function resolveConfigPath(screen:String):String
+     {
+         var names:Array<String> = getConfigNames(screen);
+@@ -95,6 +180,10 @@ class UIEditor
+ 
+     static function getConfig(screen:String):Dynamic
+     {
++        // A State .hx is authoritative. Never read JSON if one exists,
++        // including when that script later fails to parse or execute.
++        if (resolveStateScriptPath(screen) != null) return null;
++
+         var path:String = resolveConfigPath(screen);
+         if (path == null)
+         {
+@@ -171,6 +260,18 @@ class UIEditor
+     public static function createCustomElements(state:flixel.FlxState, screen:String):Void
+     {
+         if (state == null) return;
++
++        var stateScriptPath:String = resolveStateScriptPath(screen);
++        if (stateScriptPath != null)
++        {
++            #if HSCRIPT_ALLOWED
++            loadStateModule(state, screen, stateScriptPath);
++            #else
++            trace('[UIEditor] State script exists but HScript is disabled: ' + stateScriptPath);
++            #end
++            return;
++        }
++
+         var config:Dynamic = getConfig(screen);
+         if (config != null && config.customElements != null)
+         {
+@@ -348,7 +449,9 @@ class UIEditor
+         var script:HScript = null;
+         try
+         {
+-            script = new HScript(null, scriptPath, {state: state, uiScreen: screen, uiEditor: UIEditor});
++            var scriptVars:Dynamic = {state: state, uiScreen: screen, uiEditor: UIEditor};
++            addObjectOrderBindings(scriptVars, state);
++            script = new HScript(null, scriptPath, scriptVars);
+             if (script.exists("onCreate")) script.call("onCreate", []);
+ 
+             // Only commit override after parsing and onCreate both succeed.
+@@ -381,6 +484,26 @@ class UIEditor
+     public static function updateCustomScript(screen:String, elapsed:Float):Void
+     {
+         #if HSCRIPT_ALLOWED
++        var module:HScript = stateModules.get(screen);
++        if (module != null)
++        {
++            try
++            {
++                callStateModule(screen, "preUpdate", [elapsed]);
++                if (module.exists("update"))
++                    callStateModule(screen, "update", [elapsed]);
++                else
++                    callStateModule(screen, "onUpdate", [elapsed]);
++                callStateModule(screen, "postUpdate", [elapsed]);
++            }
++            catch (e:Dynamic)
++            {
++                trace('[UIEditor] State script update failed (' + screen + '): ' + Std.string(e));
++                destroyStateModule(screen, false);
++            }
++            return;
++        }
++
+         var script:HScript = customScripts.get(screen);
+         if (script != null && script.exists("onUpdate"))
+         {
+@@ -394,10 +517,16 @@ class UIEditor
+         #end
+     }
+ 
+-    /** Call onDestroy and release the script without leaving hidden JSON objects. */
++    /** Release either the Codename-style State script or legacy JSON custom script. */
+     public static function destroyCustomScript(screen:String):Void
+     {
+         #if HSCRIPT_ALLOWED
++        if (stateModules.exists(screen))
++        {
++            destroyStateModule(screen);
++            return;
++        }
++
+         var script:HScript = customScripts.get(screen);
+         if (script != null)
+         {
+@@ -410,6 +539,102 @@ class UIEditor
+         #end
+     }
+ 
++    #if HSCRIPT_ALLOWED
++    static function callStateModule(screen:String, callback:String, args:Array<Dynamic>):Dynamic
++    {
++        var script:HScript = stateModules.get(screen);
++        if (script == null || !script.exists(callback)) return null;
++        return script.call(callback, args);
++    }
++
++    static function addObjectOrderBindings(vars:Dynamic, state:Dynamic):Void
++    {
++        var resolve = function(name:String):Dynamic {
++            if (state == null || name == null) return null;
++            var value:Dynamic = Reflect.getProperty(state, name);
++            if (value != null) return value;
++            var members:Dynamic = Reflect.getProperty(state, "members");
++            if (members != null && Std.isOfType(members, Array))
++                for (member in (cast members:Array<Dynamic>))
++                    if (member != null && Reflect.hasField(member, "name") && Reflect.field(member, "name") == name) return member;
++            return null;
++        };
++        Reflect.setField(vars, "under", function(target:String) return ObjectOrder.under(target));
++        Reflect.setField(vars, "below", function(target:String) return ObjectOrder.below(target));
++        Reflect.setField(vars, "above", function(target:String) return ObjectOrder.above(target));
++        Reflect.setField(vars, "over", function(target:String) return ObjectOrder.over(target));
++        Reflect.setField(vars, "setObjectOrder", function(object:Dynamic, position:Dynamic, ?group:Dynamic = null):Bool {
++            var obj:Dynamic = Std.isOfType(object, String) ? resolve(Std.string(object)) : object;
++            var container:Dynamic = group == null ? state : (Std.isOfType(group, String) ? (state == null ? null : Reflect.getProperty(state, Std.string(group))) : group);
++            return ObjectOrder.move(container, obj, position, resolve);
++        });
++    }
++
++    static function loadStateModule(state:flixel.FlxState, screen:String, scriptPath:String):Void
++    {
++        if (stateModules.exists(screen)) destroyStateModule(screen);
++
++        var vars:Dynamic = {
++            state: state,
++            game: state,
++            uiScreen: screen,
++            uiEditor: UIEditor,
++            FlxG: flixel.FlxG
++        };
++        // Codename-style scripts commonly treat the bound state as `this`.
++        Reflect.setField(vars, "this", state);
++        addObjectOrderBindings(vars, state);
++
++        var script:HScript = null;
++        try
++        {
++            // Delay execution until the state instance is bound, so top-level
++            // script code can also resolve State fields just like Codename.
++            script = new HScript(null, scriptPath, vars, true);
++            script.setParentInstance(state);
++            stateModules.set(screen, script);
++            script.returnValue = script.execute();
++
++            // Codename Engine-style lifecycle callbacks.
++            callStateModule(screen, "create", []);
++            if (script.exists("postCreate"))
++                callStateModule(screen, "postCreate", []);
++            else
++                callStateModule(screen, "onCreate", []);
++
++            trace('[UIEditor] State script loaded: ' + scriptPath);
++        }
++        catch (e:Dynamic)
++        {
++            trace('[UIEditor] State script failed (' + scriptPath + '): ' + Std.string(e));
++            if (script != null) script.destroy();
++            stateModules.remove(screen);
++        }
++    }
++
++    static function destroyStateModule(screen:String, callDestroy:Bool = true):Void
++    {
++        var script:HScript = stateModules.get(screen);
++        if (script == null) return;
++
++        if (callDestroy)
++        {
++            try
++            {
++                if (script.exists("destroy")) callStateModule(screen, "destroy", []);
++                else callStateModule(screen, "onDestroy", []);
++            }
++            catch (e:Dynamic)
++            {
++                trace('[UIEditor] State script destroy failed (' + screen + '): ' + Std.string(e));
++            }
++        }
++
++        script.destroy();
++        stateModules.remove(screen);
++    }
++    #end
++
+     /** Restore JSON-controlled elements and remove state members created by a failed script. */
+     static function restoreJsonUI(screen:String):Void
+     {
+@@ -555,6 +780,42 @@ class UIEditor
+         state.add(new GlobalOrderRenderer(renderEntries));
+     }
+ 
++    /**
++     * Apply the horizontal safe-area offset used by Wide Screen Mode to
++     * PlayState HUD coordinates. The inverse helper is used when an existing
++     * HUD coordinate must be converted back to its logical, unshifted value.
++     */
++    public static inline function transformHUDX(x:Float):Float
++    {
++        return x + MobileScaleMode.gameCutoutSize.x / 2;
++    }
++
++    public static inline function inverseTransformHUDX(x:Float):Float
++    {
++        return x - MobileScaleMode.gameCutoutSize.x / 2;
++    }
++
++    /**
++     * PlayState calls this during creation and updates so HUD elements created
++     * by gameplay scripts can be reconciled with the current screen layout.
++     * The current UIEditor layout implementation applies its offset when
++     * creating/configuring UI elements; no per-frame member rewrite is needed
++     * here. Keep this API as a safe lifecycle hook for PlayState.
++     */
++    public static function updatePlayStateScreen(state:flixel.FlxState):Void
++    {
++        if (state == null) return;
++    }
++
++    /** Restore hook called before PlayState exits or opens the Results state.
++     * This implementation does not mutate existing PlayState members, so no
++     * restoration pass is required.
++     */
++    public static function restorePlayStateHUDScreen(state:flixel.FlxState):Void
++    {
++        if (state == null) return;
++    }
++
+     static function applyData(sprite:FlxSprite, data:Dynamic, element:String):Void
+     {
+         if (sprite == null || data == null) return;
+diff --git a/source/mikolka/vslice/ui/disclaimer/TextWarnings.hx b/source/mikolka/vslice/ui/disclaimer/TextWarnings.hx
+index 311395b3429970308c7e9844ccff78d6a508ae97..75e4a02d9df56d2bce7e3cbc575a121f809e6998 100644
+--- a/source/mikolka/vslice/ui/disclaimer/TextWarnings.hx
++++ b/source/mikolka/vslice/ui/disclaimer/TextWarnings.hx
+@@ -16,7 +16,7 @@ class OutdatedState extends WarningState
+ 		\n
+ 		Thank you for Playing this Engine!";
+ 		super(guh,() ->{
+-			CoolUtil.browserLoad("https://github.com/theanhkhoapcgaming/FNF-TheKhoaPC-Engine");
++			CoolUtil.browserLoad("https://gamebanana.com/mods/680136");
+ 			if(onExit != null) onExit();
+ 		},onExit,nextState);
+ 	}
+@@ -28,13 +28,13 @@ class FlashingState extends WarningState{
+ 		final escape:String = controls.mobileC ? 'B' : 'ESCAPE';
+ 		var text = 	"Hey, watch out!\n
+ 			This Mod contains some flashing lights!\n
+-			Press "+enter+" to Disable it! Or press "+escape+" to Ignore it!\n
++			But you can't turn off here... yet!\n
+ 			You've been warned!";
+ 		super(text,() ->{
+ 			#if LEGACY_PSYCH
+-			ClientPrefs.flashing = false;
++			ClientPrefs.flashing = true;
+ 			#else
+-			ClientPrefs.data.flashing = false;
++			ClientPrefs.data.flashing = true;
+ 			#end
+ 			ClientPrefs.saveSettings();
+ 		},() ->{},nextState);
+diff --git a/source/mikolka/vslice/ui/mainmenu/DesktopMenuState.hx b/source/mikolka/vslice/ui/mainmenu/DesktopMenuState.hx
+index ead832e73c6f4304c64e17c703fde3cb58146c8d..0204cd8ab4ad02e54ed68f6f20e5a5418c026380 100644
+--- a/source/mikolka/vslice/ui/mainmenu/DesktopMenuState.hx
++++ b/source/mikolka/vslice/ui/mainmenu/DesktopMenuState.hx
+@@ -659,7 +659,6 @@ function danceGF()
+ 
+ 	override function update(elapsed:Float)
+ 	{
+-		UIEditor.updateCustomScript("main-menu", elapsed);
+ 		// Keep cursor visible
+ 		FlxG.mouse.visible = true;
+ 
+@@ -743,6 +742,10 @@ function danceGF()
+ 		}
+ 
+ 		super.update(elapsed);
++
++		// Run UIEditor after keyboard/mouse handling so HScript layout and
++		// object ordering are not overwritten by changeItem/changeItemTo.
++		UIEditor.updateCustomScript("main-menu", elapsed);
+ 	}
+ 
+ 	// ============================================================
+diff --git a/source/objects/VideoSprite.hx b/source/objects/VideoSprite.hx
+index 7b9b3f74686edde4f109bf34613e423b8c9e2290..ce739df78045e0aa732cbb026291589864b71ba0 100644
+--- a/source/objects/VideoSprite.hx
++++ b/source/objects/VideoSprite.hx
+@@ -3,6 +3,11 @@ package objects;
+ import haxe.Int64;
+ import substates.PauseSubState;
+ import flixel.addons.display.FlxPieDial;
++import flixel.text.FlxText;
++import flixel.util.FlxColor;
++#if LUA_ALLOWED
++import psychlua.FunkinLua;
++#end
+ 
+ #if hxvlc
+ import hxvlc.flixel.FlxVideoSprite;
+@@ -87,6 +92,12 @@ class VideoSprite extends FlxSpriteGroup {
+ 	public var canSkip:Bool = false;
+ 
+ 	private var videoName:String;
++	#if LUA_ALLOWED
++	private var videoEventScript:FunkinLua = null;
++	#end
++	private var subtitleText:FlxText = null;
++	private var subtitleBackground:FlxSprite = null;
++	private var lastVideoEventTime:Float = -1;
+ 
+ 	// A precached instance is initialized by briefly starting VLC playback.
+ 	// Keep it in preload mode until hxVLC reports that initialization paused.
+@@ -131,6 +142,7 @@ class VideoSprite extends FlxSpriteGroup {
+ 		videoSprite = new FlxVideoSprite();
+ 		videoSprite.antialiasing = ClientPrefs.data.antialiasing;
+ 		add(videoSprite);
++		loadVideoEventScript();
+ 		if(canSkip) this.canSkip = true;
+ 
+ 		// callbacks
+@@ -187,6 +199,60 @@ class VideoSprite extends FlxSpriteGroup {
+ 		#end
+ 	}
+ 
++	#if LUA_ALLOWED
++	private function loadVideoEventScript():Void
++	{
++		#if sys
++		var scriptPath = videoName;
++		var dot = scriptPath.lastIndexOf(".");
++		if (dot >= 0) scriptPath = scriptPath.substr(0, dot);
++		scriptPath += ".lua";
++		if (NativeFileSystem.exists(scriptPath))
++		{
++			videoEventScript = new FunkinLua(scriptPath);
++			videoEventScript.call("PreloadbeforeCreatePost", []);
++		}
++		#end
++	}
++	#end
++
++	public function showVideoSubtitles(text:String, size:Int, x:Null<Float>, y:Null<Float>, font:String = ""):Void
++	{
++		clearVideoSubtitles();
++		var textWidth:Float = FlxG.width - 80;
++		var textX:Float = x == null ? 40 : x;
++		var textY:Float = y == null ? FlxG.height - size * 3 : y;
++		subtitleText = new FlxText(textX + 16, textY + 8, textWidth - 32, text, size);
++		subtitleText.setFormat(null, size, FlxColor.WHITE, CENTER);
++		if (font != null && font.trim().length > 0)
++		{
++			try subtitleText.setFormat(Paths.font(font), size, FlxColor.WHITE, CENTER) catch (e:Dynamic) {}
++		}
++		subtitleText.scrollFactor.set();
++		subtitleText.updateHitbox();
++		subtitleBackground = new FlxSprite(textX, textY).makeGraphic(Std.int(textWidth), Std.int(subtitleText.height + 16), FlxColor.BLACK);
++		subtitleBackground.alpha = 0.3;
++		subtitleBackground.scrollFactor.set();
++		add(subtitleBackground);
++		add(subtitleText);
++	}
++
++	public function clearVideoSubtitles():Void
++	{
++		if (subtitleText != null)
++		{
++			remove(subtitleText, true);
++			subtitleText.destroy();
++			subtitleText = null;
++		}
++		if (subtitleBackground != null)
++		{
++			remove(subtitleBackground, true);
++			subtitleBackground.destroy();
++			subtitleBackground = null;
++		}
++	}
++
+ 	var alreadyDestroyed:Bool = false;
+ 	override function destroy()
+ 	{
+@@ -194,6 +260,14 @@ class VideoSprite extends FlxSpriteGroup {
+ 			return;
+ 
+ 		trace('Video destroyed');
++		clearVideoSubtitles();
++		#if LUA_ALLOWED
++		if (videoEventScript != null)
++		{
++			videoEventScript.stop();
++			videoEventScript = null;
++		}
++		#end
+ 		if(cover != null)
+ 		{
+ 			remove(cover);
+@@ -262,6 +336,17 @@ class VideoSprite extends FlxSpriteGroup {
+ 						
+ 					});
+ 			}
++		#if (LUA_ALLOWED && hxvlc)
++		if (didPlay && videoEventScript != null && !videoEventScript.closed && videoSprite != null && videoSprite.bitmap != null)
++		{
++			var videoSeconds:Float = Int64.toInt(videoSprite.bitmap.time) / 1000.0;
++			if (videoSeconds >= 0 && videoSeconds != lastVideoEventTime)
++			{
++				lastVideoEventTime = videoSeconds;
++				videoEventScript.call("onVideoPlaying", [videoSeconds]);
++			}
++		}
++		#end
+ 		super.update(elapsed);
+ 	}
+ 	function finishVideo()
+@@ -352,10 +437,13 @@ class VideoSprite extends FlxSpriteGroup {
+ 			isPrecacheOnly = false;
+ 			restorePrecacheVolume();
+ 		}
++		didPlay = true;
+ 		videoSprite.play();
+ 		#elseif web
++		didPlay = true;
+ 		videoSprite.netStream.play(videoName);
+ 		#else
++		didPlay = true;
+ 		videoSprite.play(videoName, doWeLoop);
+ 		if (FlxG.autoPause)
+ 		{
+diff --git a/source/options/OptionsState.hx b/source/options/OptionsState.hx
+index a74425aa3e51f971beace02e01ffa43e87dab320..74a14fd0a29373a917196c9be4d735ce56881cfd 100644
+--- a/source/options/OptionsState.hx
++++ b/source/options/OptionsState.hx
+@@ -3,6 +3,7 @@ package options;
+ import mikolka.funkin.custom.mobile.MobileScaleMode;
+ import mikolka.vslice.components.crash.UserErrorSubstate;
+ import backend.StageData;
++import mikolka.vslice.ui.UIEditor;
+ import flixel.FlxObject;
+ 
+ class OptionsState extends MusicBeatState
+@@ -131,7 +132,11 @@ class OptionsState extends MusicBeatState
+ 		add(button);
+ 		#end
+ 		
++		UIEditor.apply("options", "background", bg);
++		for (i in 0...grpOptions.members.length) UIEditor.apply("options", "option_" + i, grpOptions.members[i]);
+ 		super.create();
++		UIEditor.createCustomElements(this, "options");
++		UIEditor.applyObjectOrder(this, "options");
+ 	}
+ 
+ 	override function closeSubState()
+@@ -152,6 +157,7 @@ class OptionsState extends MusicBeatState
+ 
+ 	override function update(elapsed:Float) {
+ 		super.update(elapsed);
++		UIEditor.updateCustomScript("options", elapsed);
+ 		if(exiting) return;
+ 
+ 		if (controls.UI_UP_P){
+@@ -220,6 +226,7 @@ class OptionsState extends MusicBeatState
+ 
+ 	override function destroy()
+ 	{
++		UIEditor.destroyCustomScript("options");
+ 		ClientPrefs.loadPrefs();
+ 		super.destroy();
+ 	}
+diff --git a/source/psychlua/FunkinLua.hx b/source/psychlua/FunkinLua.hx
+index 264d1989a8979b94046ae09bf799147176f92545..74b9ebe30b245f712735cc2dc229c4aa314c871d 100644
+--- a/source/psychlua/FunkinLua.hx
++++ b/source/psychlua/FunkinLua.hx
+@@ -479,36 +479,22 @@ class FunkinLua {
+ 			luaTrace('getObjectOrder: Object $obj doesn\'t exist!', false, false, FlxColor.RED);
+ 			return -1;
+ 		});
+-		Lua_helper.add_callback(lua, "setObjectOrder", function(obj:String, position:Int, ?group:String = null) {
+-			var leObj:FlxBasic = LuaUtils.getObjectDirectly(obj);
+-			if(leObj != null)
+-			{
+-				if(group != null)
+-				{
+-					var groupOrArray:Dynamic = Reflect.getProperty(LuaUtils.getTargetInstance(), group);
+-					if(groupOrArray != null)
+-					{
+-						switch(Type.typeof(groupOrArray))
+-						{
+-							case TClass(Array): //Is Array
+-								groupOrArray.remove(leObj);
+-								groupOrArray.insert(position, leObj);
+-							default: //Is Group
+-								groupOrArray.remove(leObj, true);
+-								groupOrArray.insert(position, leObj);
+-						}
+-					}
+-					else luaTrace('setObjectOrder: Group $group doesn\'t exist!', false, false, FlxColor.RED);
+-				}
+-				else
+-				{
+-					var groupOrArray:Dynamic = CustomSubstate.instance != null ? CustomSubstate.instance : LuaUtils.getTargetInstance();
+-					groupOrArray.remove(leObj, true);
+-					groupOrArray.insert(position, leObj);
+-				}
+-				return;
++		// Relative helpers return markers interpreted by the shared ObjectOrder utility.
++		Lua_helper.add_callback(lua, "under", function(target:String) return mikolka.vslice.ui.ObjectOrder.under(target));
++		Lua_helper.add_callback(lua, "below", function(target:String) return mikolka.vslice.ui.ObjectOrder.below(target));
++		Lua_helper.add_callback(lua, "above", function(target:String) return mikolka.vslice.ui.ObjectOrder.above(target));
++		Lua_helper.add_callback(lua, "over", function(target:String) return mikolka.vslice.ui.ObjectOrder.over(target));
++		Lua_helper.add_callback(lua, "setObjectOrder", function(obj:String, position:Dynamic, ?group:String = null) {
++			var leObj:Dynamic = LuaUtils.getObjectDirectly(obj);
++			var targetState:Dynamic = LuaUtils.getTargetInstance();
++			var groupOrArray:Dynamic = group != null ? (targetState == null ? null : Reflect.getProperty(targetState, group)) : (CustomSubstate.instance != null ? CustomSubstate.instance : targetState);
++			if (leObj == null) {
++				luaTrace('setObjectOrder: Object $obj doesn\'t exist!', false, false, FlxColor.RED);
++				return false;
+ 			}
+-			luaTrace('setObjectOrder: Object $obj doesn\'t exist!', false, false, FlxColor.RED);
++			var moved:Bool = mikolka.vslice.ui.ObjectOrder.move(groupOrArray, leObj, position, function(name:String) return LuaUtils.getObjectDirectly(name));
++			if (!moved) luaTrace('setObjectOrder: Could not move $obj. Check target and group.', false, false, FlxColor.RED);
++			return moved;
+ 		});
+ 
+ 		// gay ass tweens
+diff --git a/source/psychlua/HScript.hx b/source/psychlua/HScript.hx
+index 6386cdfa55093b16da028f95ae5eeb6be5ed2e17..fef0827926fc8058b57588bf5a77471e0f9a8464 100644
+--- a/source/psychlua/HScript.hx
++++ b/source/psychlua/HScript.hx
+@@ -136,6 +136,18 @@ class HScript extends Iris
+ 		}
+ 	}
+ 
++	/**
++	 * Bind this HScript to an existing state instance.
++	 * This enables Codename-style State scripts to resolve state fields and
++	 * methods directly, while keeping the regular Lua parent handling intact.
++	 */
++	public function setParentInstance(instance:Dynamic):Void
++	{
++		if (interp == null) return;
++		var customInterp:CustomInterp = cast interp;
++		customInterp.parentInstance = instance;
++	}
++
+ 	var varsToBring(default, set):Any = null;
+ 	override function preset() {
+ 		super.preset();
+@@ -177,6 +189,59 @@ class HScript extends Iris
+ 		#end
+ 		set('ShaderFilter', openfl.filters.ShaderFilter);
+ 		set('StringTools', StringTools);
++		// Shared Object Order API is available in every HScript context, not only UIEditor.
++		set('ObjectOrder', mikolka.vslice.ui.ObjectOrder);
++		set('under', function(target:String) return mikolka.vslice.ui.ObjectOrder.under(target));
++		set('below', function(target:String) return mikolka.vslice.ui.ObjectOrder.below(target));
++		set('above', function(target:String) return mikolka.vslice.ui.ObjectOrder.above(target));
++		set('over', function(target:String) return mikolka.vslice.ui.ObjectOrder.over(target));
++
++		// Camera ordering API for HScript custom events.
++		// Camera list order is back-to-front: higher indices render above lower ones.
++		set('setCameraOrder', function(camera:Dynamic, position:Dynamic):Bool {
++			var activeState:Dynamic = MusicBeatState.getState();
++			var resolveCamera = function(name:String):Dynamic {
++				switch (name) {
++					case 'camGame', 'game': return FlxG.camera;
++					case 'camHUD', 'hud':
++						return activeState == null ? null : Reflect.getProperty(activeState, 'camHUD');
++					case 'camOther', 'other':
++						return activeState == null ? null : Reflect.getProperty(activeState, 'camOther');
++					case 'camSubState':
++						return activeState == null ? null : Reflect.getProperty(activeState, 'camSubState');
++					case 'camDebug':
++						return activeState == null ? null : Reflect.getProperty(activeState, 'camDebug');
++					case 'camSubtitles':
++						return activeState == null ? null : Reflect.getProperty(activeState, 'camSubtitles');
++					default:
++						var value:Dynamic = MusicBeatState.getVariables().get(name);
++						if (value == null && activeState != null) value = Reflect.getProperty(activeState, name);
++						return value;
++				}
++			};
++
++			var targetCamera:Dynamic = Std.isOfType(camera, String)
++				? resolveCamera(Std.string(camera))
++				: camera;
++			if (targetCamera == null || FlxG.cameras == null || FlxG.cameras.list == null)
++				return false;
++
++			return mikolka.vslice.ui.ObjectOrder.move(FlxG.cameras.list, targetCamera, position, resolveCamera);
++		});
++		set('setObjectOrder', function(object:Dynamic, position:Dynamic, ?group:Dynamic = null):Bool {
++			var activeState:Dynamic = MusicBeatState.getState();
++			var resolve = function(name:String):Dynamic {
++				var value:Dynamic = MusicBeatState.getVariables().get(name);
++				if (value == null && activeState != null) value = Reflect.getProperty(activeState, name);
++				#if LUA_ALLOWED
++				if (value == null) value = LuaUtils.getObjectDirectly(name);
++				#end
++				return value;
++			};
++			var obj:Dynamic = Std.isOfType(object, String) ? resolve(Std.string(object)) : object;
++			var container:Dynamic = group == null ? activeState : (Std.isOfType(group, String) ? (activeState == null ? null : Reflect.getProperty(activeState, Std.string(group))) : group);
++			return mikolka.vslice.ui.ObjectOrder.move(container, obj, position, resolve);
++		});
+ 		#if flxanimate
+ 		set('FlxAnimate', FlxAnimate);
+ 		#end
+diff --git a/source/states/CreditsState.hx b/source/states/CreditsState.hx
+index f91800b8c4ce99643c91bfb344dae9cb6335975e..6ded76301326b63da388a83ca765f5b962343beb 100644
+--- a/source/states/CreditsState.hx
++++ b/source/states/CreditsState.hx
+@@ -83,7 +83,29 @@ class CreditsState extends MusicBeatState
+ 			["kawaisprite",			"kawaisprite",		"Composer of Friday Night Funkin'",							"https://x.com/kawaisprite",		"378FC7"],
+ 		];
+ 		
+-		for(i in defaultList)
++		// Load translated base-game credits when available.
++		// File format matches the existing mod credits format:
++		// Name::Icon::Description::Link::BG Color
++		// A single field (or an empty line) is treated as a section heading/separator.
++		var localizedCreditsPath:String = 'data/credits_${ClientPrefs.data.language}.txt';
++		var selectedDefaultList:Array<Array<String>> = defaultList;
++		#if TRANSLATIONS_ALLOWED
++		if (Paths.fileExists(localizedCreditsPath, TEXT))
++		{
++			var translatedList:Array<Array<String>> = [];
++			var translatedLines:Array<String> = Paths.getTextFromFile(localizedCreditsPath).split('\n');
++			for (line in translatedLines)
++			{
++				var entry:Array<String> = line.replace('\r', '').replace('\\n', '\n').split('::');
++				if (entry.length == 1 || entry.length >= 5)
++					translatedList.push(entry);
++			}
++			if (translatedList.length > 0)
++				selectedDefaultList = translatedList;
++		}
++		#end
++
++		for(i in selectedDefaultList)
+ 			creditsStuff.push(i);
+ 	
+ 		for (i => credit in creditsStuff)
+diff --git a/source/states/ModsMenuState.hx b/source/states/ModsMenuState.hx
+index c25f78d3bb5f7af4857d87bb85c41a213cae1e07..b3ac6d43cb5c07d5c8aa355aa274eef30e7521e4 100644
+--- a/source/states/ModsMenuState.hx
++++ b/source/states/ModsMenuState.hx
+@@ -344,6 +344,17 @@ class ModsMenuState extends MusicBeatState
+ 			touchPad.alpha = 0.3;
+ 		#end
+ 
++		UIEditor.apply("mods-menu", "background", bg);
++		UIEditor.apply("mods-menu", "listBackground", bgList);
++		UIEditor.apply("mods-menu", "titleBackground", bgTitle);
++		UIEditor.apply("mods-menu", "descriptionBackground", bgDescription);
++		UIEditor.apply("mods-menu", "buttonsBackground", bgButtons);
++		UIEditor.apply("mods-menu", "icon", icon);
++		UIEditor.apply("mods-menu", "modName", modName);
++		UIEditor.apply("mods-menu", "modDescription", modDesc);
++		UIEditor.apply("mods-menu", "restartText", modRestartText);
++		UIEditor.createCustomElements(this, "mods-menu");
++		UIEditor.applyObjectOrder(this, "mods-menu");
+ 		super.create();
+ 	}
+ 
+@@ -358,6 +369,7 @@ class ModsMenuState extends MusicBeatState
+ 
+ 	override function update(elapsed:Float)
+ 	{
++		UIEditor.updateCustomScript("mods-menu", elapsed);
+ 		if (controls.BACK && hoveringOnMods && !exiting)
+ 		{
+ 			exiting = true;
+@@ -894,6 +906,8 @@ class ModsMenuState extends MusicBeatState
+ 		Mods.parseList();
+ 		Mods.loadTopMod();
+ 	}
++	override function destroy() { UIEditor.destroyCustomScript("mods-menu"); super.destroy(); }
++
+ }
+ 
+ class ModItem extends FlxSpriteGroup
+diff --git a/source/states/PlayState.hx b/source/states/PlayState.hx
+index c1527e2260e19e5500229e26ebd4067cb28bc300..9db134f053d45cf3ac1c595c16dff642305b5bb4 100644
+--- a/source/states/PlayState.hx
++++ b/source/states/PlayState.hx
+@@ -5,6 +5,7 @@ import mikolka.vslice.components.crash.UserErrorSubstate;
+ import backend.PsychCamera;
+ import mikolka.compatibility.VsliceOptions;
+ import mikolka.stages.EventLoader;
++import mikolka.stages.objects.StageSpotlight;
+ import mikolka.vslice.StickerSubState;
+ import mikolka.vslice.freeplay.FreeplayState;
+ import backend.Highscore;
+@@ -15,6 +16,10 @@ import backend.Rating;
+ import flixel.FlxBasic;
+ import flixel.FlxObject;
+ import flixel.FlxSubState;
++import flixel.FlxSprite;
++import flixel.FlxCamera;
++import flixel.text.FlxText;
++import flixel.util.FlxColor;
+ import flixel.util.FlxSort;
+ import flixel.util.FlxStringUtil;
+ import flixel.util.FlxSave;
+@@ -23,6 +28,7 @@ import openfl.events.KeyboardEvent;
+ import mikolka.funkin.Scoring;
+ import mikolka.vslice.results.Tallies;
+ import mikolka.vslice.results.ResultState;
++import mikolka.vslice.ui.UIEditor;
+ import states.editors.ChartingState;
+ import states.editors.CharacterEditorState;
+ import substates.PauseSubState;
+@@ -207,6 +213,9 @@ class PlayState extends MusicBeatState
+ 	public var luaTpadCam:FlxCamera;
+ 	public var camSubState:FlxCamera;
+ 	public var camDebug:FlxCamera;
++	public var camSubtitles:FlxCamera;
++	private var globalSubtitleText:FlxText = null;
++	private var globalSubtitleBackground:FlxSprite = null;
+ 	public var cameraSpeed:Float = 1;
+ 
+ 	public var songScore:Int = 0;
+@@ -256,7 +265,10 @@ class PlayState extends MusicBeatState
+ 	// Lua shit
+ 	public static var instance:PlayState;
+ 
+-	#if LUA_ALLOWED public var luaArray:Array<FunkinLua> = []; #end
++	#if LUA_ALLOWED
++	public var luaArray:Array<FunkinLua> = [];
++	private var luaOnDestroyCalled:Bool = false;
++	#end
+ 
+ 	#if (LUA_ALLOWED || HSCRIPT_ALLOWED)
+ 	private var luaDebugGroup:FlxTypedGroup<psychlua.DebugLuaText>;
+@@ -332,32 +344,40 @@ class PlayState extends MusicBeatState
+ 		luaTpadCam = new FlxCamera();
+ 		camSubState = new FlxCamera();
+ 		camDebug = new FlxCamera();
++		camSubtitles = new FlxCamera();
+ 
+ 		// Fixed screen-space cameras for Custom SubState and custom Lua debug.
+ 		// Do not inherit gameplay camZoom or character-follow scroll.
+ 		camSubState.target = null;
+ 		camDebug.target = null;
++		camSubtitles.target = null;
+ 		camSubState.setPosition(0, 0);
+ 		camDebug.setPosition(0, 0);
++		camSubtitles.setPosition(0, 0);
+ 		camSubState.setSize(FlxG.width, FlxG.height);
+ 		camDebug.setSize(FlxG.width, FlxG.height);
++		camSubtitles.setSize(FlxG.width, FlxG.height);
+ 		camSubState.scroll.set(0, 0);
+ 		camDebug.scroll.set(0, 0);
++		camSubtitles.scroll.set(0, 0);
+ 		camSubState.zoom = 1;
+ 		camDebug.zoom = 1;
++		camSubtitles.zoom = 1;
+ 
+ 		camHUD.bgColor.alpha = 0;
+ 		camOther.bgColor.alpha = 0;
+ 		luaTpadCam.bgColor.alpha = 0;
+ 		camSubState.bgColor.alpha = 0;
+ 		camDebug.bgColor.alpha = 0;
++		camSubtitles.bgColor.alpha = 0;
+ 
+-		// Keep the original camera order, then stack SubState and Debug above them.
++		// Keep existing camera order, then stack SubState, Debug, and Subtitles.
+ 		FlxG.cameras.add(camHUD, false);
+ 		FlxG.cameras.add(camOther, false);
+ 		FlxG.cameras.add(luaTpadCam, false);
+ 		FlxG.cameras.add(camSubState, false);
+ 		FlxG.cameras.add(camDebug, false);
++		FlxG.cameras.add(camSubtitles, false);
+ 
+ 		persistentUpdate = true;
+ 		persistentDraw = true;
+@@ -424,6 +444,8 @@ class PlayState extends MusicBeatState
+ 		gfGroup = new FlxSpriteGroup(GF_X, GF_Y);
+ 
+ 		EventLoader.addstage(curStage);
++		// Register the Dadbattle Spotlight event handler for every stage, including custom stages.
++		new StageSpotlight(200, 0);
+ 		if (isPixelStage)
+ 			introSoundsSuffix = '-pixel';
+ 
+@@ -696,9 +718,15 @@ class PlayState extends MusicBeatState
+ 
+ 		resetRPC();
+ 
+-		stagesFunc(function(stage:BaseStage) stage.createPost());
++		stagesFunc(function(stage:BaseStage)
++		{
++			stage.createPost();
++			stage.registerLuaStageObjects();
++		});
+ 
+ 		callOnScripts('onCreatePost');
++		// Catch HUD elements created later in onCreatePost after lockUIscreen was called.
++		UIEditor.updatePlayStateScreen(this);
+ 
+ 		var splash:NoteSplash = new NoteSplash();
+ 		grpNoteSplashes.add(splash);
+@@ -977,6 +1005,82 @@ class PlayState extends MusicBeatState
+ 		#end
+ 	}
+ 
++	/**
++	 * Displays a persistent, global subtitle owned by PlayState.
++	 */
++	public function triggerSubtitles(text:String, size:Int = 24, x:Null<Float> = null, y:Null<Float> = null, font:String = "", color:String = "WHITE", cameraName:String = "camSubtitles"):Bool
++	{
++		if (text == null || text.toLowerCase() == "clear")
++		{
++			clearSubtitles();
++			return true;
++		}
++		clearSubtitles();
++		if (size <= 0) size = 24;
++		var tint:FlxColor = FlxColor.WHITE;
++		if (color != null && color.trim().length > 0)
++		{
++			try tint = FlxColor.fromString(color) catch (e:Dynamic) {}
++		}
++		var fontPath:String = null;
++		if (font != null && font.trim().length > 0)
++		{
++			try fontPath = Paths.font(font) catch (e:Dynamic) {}
++		}
++		globalSubtitleText = new FlxText(0, 0, 0, text, size);
++		globalSubtitleText.setFormat(fontPath, size, tint, CENTER);
++		globalSubtitleText.scrollFactor.set(0, 0);
++		globalSubtitleText.updateHitbox();
++		var textX:Float = x == null ? (FlxG.width - globalSubtitleText.width) * 0.5 : x;
++		var textY:Float;
++		if (y != null) textY = y;
++		else if (ClientPrefs.data.downScroll)
++			textY = scoreTxt != null ? scoreTxt.y + scoreTxt.height + 12 : 90;
++		else
++			textY = healthBar != null ? healthBar.y - globalSubtitleText.height - 20 : FlxG.height - globalSubtitleText.height - 100;
++		globalSubtitleText.setPosition(textX, textY);
++		globalSubtitleBackground = new FlxSprite(textX - 16, textY - 8).makeGraphic(Std.int(Math.max(1, globalSubtitleText.width + 32)), Std.int(Math.max(1, globalSubtitleText.height + 16)), FlxColor.BLACK);
++		globalSubtitleBackground.alpha = 0.3;
++		globalSubtitleBackground.scrollFactor.set(0, 0);
++		var targetCamera:FlxCamera = camSubtitles;
++		if (cameraName != null)
++		{
++			switch (cameraName.toLowerCase())
++			{
++				case "camhud": targetCamera = camHUD;
++				case "camother": targetCamera = camOther;
++				case "camgame": targetCamera = camGame;
++				case "camsubstate": targetCamera = camSubState;
++				case "camdebug": targetCamera = camDebug;
++				case "camsubtitles" | "": targetCamera = camSubtitles;
++				default:
++					trace('[Subtitles] Unknown camera "' + cameraName + '", using camSubtitles.');
++					targetCamera = camSubtitles;
++			}
++		}
++		globalSubtitleBackground.cameras = [targetCamera];
++		globalSubtitleText.cameras = [targetCamera];
++		add(globalSubtitleBackground);
++		add(globalSubtitleText);
++		return true;
++	}
++
++	public function clearSubtitles():Void
++	{
++		if (globalSubtitleText != null)
++		{
++			remove(globalSubtitleText, true);
++			globalSubtitleText.destroy();
++			globalSubtitleText = null;
++		}
++		if (globalSubtitleBackground != null)
++		{
++			remove(globalSubtitleBackground, true);
++			globalSubtitleBackground.destroy();
++			globalSubtitleBackground = null;
++		}
++	}
++
+ 	public function startVideo(name:String, forMidSong:Bool = false, canSkip:Bool = true, loop:Bool = false, playOnLoad:Bool = true, legacyMode:Bool = false)
+ 	{
+ 		#if VIDEOS_ALLOWED
+@@ -1162,6 +1266,10 @@ class PlayState extends MusicBeatState
+ 			canPause = true;
+ 			generateStaticArrows(0);
+ 			generateStaticArrows(1);
++			// Receptors are created after onCreate/onCreatePost. Apply the active
++			// logical-screen layout now, before publishing their defaultStrumX/Y
++			// values to Lua, so both receptors and spawned notes share the same origin.
++			UIEditor.updatePlayStateScreen(this);
+ 			for (i in 0...playerStrums.length)
+ 			{
+ 				setOnScripts('defaultPlayerStrumX' + i, playerStrums.members[i].x);
+@@ -2142,6 +2250,10 @@ override public function update(elapsed:Float)
+ 
+ 	super.update(elapsed);
+ 
++	// Keep newly spawned notes/receptors and other PlayState objects aligned
++	// with the active lockUIscreen target while the song is running.
++	UIEditor.updatePlayStateScreen(this);
++
+ 	// Keep Custom SubState and custom Lua debug cameras fixed to the screen.
+ 	// They must NOT inherit gameplay camZoom, gameplay scroll, or character follow.
+ 	// scrollFactor belongs to the rendered sprites/groups, not to the camera.
+@@ -2153,6 +2265,7 @@ override public function update(elapsed:Float)
+ 		traceCameraInfo("camOther", camOther);
+ 		traceCameraInfo("camSubState", camSubState);
+ 		traceCameraInfo("camDebug", camDebug);
++		traceCameraInfo("camSubtitles", camSubtitles);
+ 
+ 		for (i in 0...FlxG.cameras.list.length)
+ 		{
+@@ -2160,7 +2273,8 @@ override public function update(elapsed:Float)
+ 			trace('[CameraDebug] listIndex=' + i
+ 				+ ', isOther=' + (listedCam == camOther)
+ 				+ ', isSubState=' + (listedCam == camSubState)
+-				+ ', isDebug=' + (listedCam == camDebug));
++				+ ', isDebug=' + (listedCam == camDebug)
++				+ ', isSubtitles=' + (listedCam == camSubtitles));
+ 		}
+ 	}
+ 
+@@ -2251,6 +2365,14 @@ override public function update(elapsed:Float)
+ 		camDebug.scroll.set(0, 0);
+ 		camDebug.zoom = 1;
+ 	}
++	if (camSubtitles != null)
++	{
++		camSubtitles.target = null;
++		camSubtitles.setPosition(0, 0);
++		camSubtitles.setSize(FlxG.width, FlxG.height);
++		camSubtitles.scroll.set(0, 0);
++		camSubtitles.zoom = 1;
++	}
+ 
+ 	if (camZooming)
+ 	{
+@@ -2377,6 +2499,8 @@ override public function update(elapsed:Float)
+ 
+ 	setOnScripts('botPlay', cpuControlled);
+ 	callOnScripts('onUpdatePost', [elapsed]);
++	// Apply the active layout to HUD objects created by onUpdatePost in this same frame.
++	UIEditor.updatePlayStateScreen(this);
+ 
+ 	#if debug
+ 	if (FlxG.keys.justPressed.F1)
+@@ -2402,8 +2526,15 @@ public dynamic function updateIconsScale(elapsed:Float)
+ public dynamic function updateIconsPosition()
+ {
+ 	var iconOffset:Int = 26;
+-	iconP1.x = healthBar.barCenter + (150 * iconP1.scale.x - 150) / 2 - iconOffset;
+-	iconP2.x = healthBar.barCenter - (150 * iconP2.scale.x) / 2 - iconOffset * 2;
++	// healthBar's rendered children have already been remapped by lockUIScreen.
++	// Recover its original logical center before calculating icon positions, then
++	// transform the resulting coordinates exactly once. This prevents the normal
++	// per-frame icon updater from undoing the locked layout or double-scaling it.
++	var originalBarCenter:Float = UIEditor.inverseTransformHUDX(healthBar.barCenter);
++	var iconP1X:Float = originalBarCenter + (150 * iconP1.scale.x - 150) / 2 - iconOffset;
++	var iconP2X:Float = originalBarCenter - (150 * iconP2.scale.x) / 2 - iconOffset * 2;
++	iconP1.x = UIEditor.transformHUDX(iconP1X);
++	iconP2.x = UIEditor.transformHUDX(iconP2X);
+ }
+ 
+ var iconsAnimations:Bool = true;
+@@ -3307,6 +3438,20 @@ function moveToResultsScreen(isNewHighscore:Bool, scoreData:SaveScoreData, prevS
+ 	vocals.stop();
+ 	camHUD.alpha = 1;
+ 
++	// V-Slice Results is opened as a substate, so PlayState.destroy() does not
++	// run before it. Match the normal onDestroy lifecycle here, then restore
++	// the camHUD snapshot before the ResultState is constructed/opened.
++	#if LUA_ALLOWED
++	if (!luaOnDestroyCalled)
++	{
++		luaOnDestroyCalled = true;
++		for (lua in luaArray)
++			if (lua != null && !lua.closed) lua.call('onDestroy', []);
++	}
++	#end
++	UIEditor.restorePlayStateHUDScreen(this);
++	clearSubtitles();
++
+ 	var res:ResultState = new ResultState({
+ 		storyMode: isStoryMode,
+ 		songId: curSong,
+@@ -4197,11 +4342,16 @@ override function destroy()
+ 	}
+ 
+ 	#if LUA_ALLOWED
+-	for (lua in luaArray)
++	if (!luaOnDestroyCalled)
+ 	{
+-		lua.call('onDestroy', []);
+-		lua.stop();
++		luaOnDestroyCalled = true;
++		for (lua in luaArray)
++			if (lua != null && !lua.closed) lua.call('onDestroy', []);
+ 	}
++	// Also restore on non-results exits (pause/game-over/restart/quit).
++	UIEditor.restorePlayStateHUDScreen(this);
++	for (lua in luaArray)
++		if (lua != null) lua.stop();
+ 	luaArray = null;
+ 	FunkinLua.customFunctions.clear();
+ 	#end
+@@ -4216,6 +4366,7 @@ override function destroy()
+ 
+ 	hscriptArray = null;
+ 	#end
++	clearSubtitles();
+ 	stagesFunc(function(stage:BaseStage) stage.destroy());
+ 
+ 	FlxG.stage.removeEventListener(KeyboardEvent.KEY_DOWN, onKeyPress);
+diff --git a/source/states/editors/ResultPreviewMenu.hx b/source/states/editors/ResultPreviewMenu.hx
+index 3d982f2cb99cd86757adcbd4ed787a49ef472914..75c8b48ffc0c4e70de4974009df38cc8e4ff3420 100644
+--- a/source/states/editors/ResultPreviewMenu.hx
++++ b/source/states/editors/ResultPreviewMenu.hx
+@@ -4,6 +4,7 @@ package states.editors;
+ import objects.AlphabetMenu;
+ import mikolka.compatibility.VsliceOptions;
+ import mikolka.vslice.results.ResultState;
++import mikolka.funkin.Scoring.ScoringRank;
+ 
+ class ResultPreviewMenu extends MusicBeatState
+ {
+@@ -78,7 +79,7 @@ class ResultPreviewMenu extends MusicBeatState
+ 		PlayState.storyDifficulty = 2;
+ 		var results = new ResultState({
+ 			storyMode: true,
+-			prevScoreRank: EXCELLENT,
++			prevScoreRank: ScoringRank.EXCELLENT,
+ 			title: "Cum Song Erect by Kawai Sprite",
+ 			songId: "cum",
+ 			difficultyId: "nightmare",
+diff --git a/source/substates/LoreSubState.hx b/source/substates/LoreSubState.hx
+index c4dbf297d4a7f6e69ed295edfa51343b621a2f48..067a37a4f7b3bbd7f075254d1528bfc3cc4e4428 100644
+--- a/source/substates/LoreSubState.hx
++++ b/source/substates/LoreSubState.hx
+@@ -209,16 +209,32 @@ class LoreSubState extends MusicBeatSubstate
+ 		storyText = '';
+ 		characters = [];
+ 
+-		if (!Paths.fileExists('data/lore.txt', TEXT))
++		// Ưu tiên file lore theo ngôn ngữ đang chọn (ví dụ: lore_vi-VN.txt).
++		// Nếu không có file bản dịch hoặc file đó rỗng, quay về lore.txt mặc định.
++		var selectedLanguage:String = ClientPrefs.data.language;
++		var localizedLorePath:String = 'data/lore_' + selectedLanguage + '.txt';
++		var lorePath:String = 'data/lore.txt';
++
++		if (selectedLanguage != null && selectedLanguage.length > 0
++			&& Paths.fileExists(localizedLorePath, TEXT))
+ 		{
+-			trace('[Lore] data/lore.txt not found.');
++			var localizedText:String = Paths.getTextFromFile(localizedLorePath);
++			if (localizedText != null && HaxeStringTools.trim(localizedText).length > 0)
++				lorePath = localizedLorePath;
++		}
++
++		if (!Paths.fileExists(lorePath, TEXT))
++		{
++			trace('[Lore] ' + lorePath + ' not found (and no usable localized lore file was found).');
+ 			return;
+ 		}
+ 
+-		var raw:String = Paths.getTextFromFile('data/lore.txt');
++		var raw:String = Paths.getTextFromFile(lorePath);
+ 		if (raw == null || raw.length == 0)
+ 			return;
+ 
++		trace('[Lore] Loaded: ' + lorePath);
++
+ 		var section:String = '';
+ 		for (rawLine in raw.split('\n'))
+ 		{
+diff --git a/source/substates/PauseSubState.hx b/source/substates/PauseSubState.hx
+index 27e30345c5c932ae218c3204c76c7777fc4fc559..02b9d8bd0e6e75dd7750c211d9f87fbb2f003b97 100644
+--- a/source/substates/PauseSubState.hx
++++ b/source/substates/PauseSubState.hx
+@@ -13,6 +13,7 @@ import flixel.util.FlxStringUtil;
+ import flixel.addons.transition.FlxTransitionableState;
+ import mikolka.vslice.StickerSubState;
+ import options.OptionsState;
++import mikolka.vslice.ui.UIEditor;
+ 
+ class PauseSubState extends MusicBeatSubstate
+ {
+@@ -221,7 +222,18 @@ class PauseSubState extends MusicBeatSubstate
+ 		add(button);
+ 		#end
+ 
++		UIEditor.apply("pause", "background", bg);
++		UIEditor.apply("pause", "levelInfo", levelInfo);
++		UIEditor.apply("pause", "levelDifficulty", levelDifficulty);
++		UIEditor.apply("pause", "blueballedText", blueballedTxt);
++		UIEditor.apply("pause", "practiceText", practiceText);
++		UIEditor.apply("pause", "chartingText", chartingText);
++		UIEditor.apply("pause", "missingTextBackground", missingTextBG);
++		UIEditor.apply("pause", "missingText", missingText);
++		for (i in 0...grpMenuShit.members.length) UIEditor.apply("pause", "menuItem_" + i, grpMenuShit.members[i]);
+ 		super.create();
++		UIEditor.createCustomElements(this, "pause");
++		UIEditor.applyObjectOrder(this, "pause");
+ 	}
+ 
+ 	function getPauseSong()
+@@ -239,6 +251,7 @@ class PauseSubState extends MusicBeatSubstate
+ 
+ 	override function update(elapsed:Float)
+ 	{
++		UIEditor.updateCustomScript("pause", elapsed);
+ 		cantUnpause -= elapsed;
+ 		if (pauseMusic.volume < 0.5)
+ 			pauseMusic.volume += 0.01 * elapsed;
+@@ -503,6 +516,7 @@ class PauseSubState extends MusicBeatSubstate
+ 
+ 	override function destroy()
+ 	{
++		UIEditor.destroyCustomScript("pause");
+ 		controls.isInSubstate = false;
+ 		pauseMusic.destroy();
+ 		super.destroy();
