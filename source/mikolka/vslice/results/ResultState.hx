@@ -1,6 +1,7 @@
 package mikolka.vslice.results;
 
 import mikolka.funkin.custom.mobile.MobileScaleMode;
+import mikolka.vslice.ui.UIEditor;
 import haxe.Exception;
 import mikolka.compatibility.ModsHelper;
 import mikolka.compatibility.VsliceOptions;
@@ -496,7 +497,15 @@ class ResultState extends MusicBeatSubState
 
     refresh();
 
+    UIEditor.apply("results", "backgroundFlash", bgFlash);
+    UIEditor.apply("results", "resultsAnimation", resultsAnim);
+    UIEditor.apply("results", "ratingsPopin", ratingsPopin);
+    UIEditor.apply("results", "scorePopin", scorePopin);
+    UIEditor.apply("results", "highscoreNew", highscoreNew);
+    UIEditor.apply("results", "rankBackground", rankBg);
     super.create();
+    UIEditor.createCustomElements(this, "results");
+    UIEditor.applyObjectOrder(this, "results");
   }
 
   function getMusicPath(playerCharacter:Null<PlayableCharacter>, rank:ScoringRank):String
@@ -830,6 +839,7 @@ class ResultState extends MusicBeatSubState
 
   override function update(elapsed:Float):Void
   {
+    UIEditor.updateCustomScript("results", elapsed);
     maskShaderDifficulty.swagSprX = difficulty.x;
 
     if (movingSongStuff)
@@ -965,6 +975,8 @@ class ResultState extends MusicBeatSubState
     if (HapticUtil.hapticsAvailable) handleAnimationVibrations();
     super.update(elapsed);
   }
+  override function destroy():Void { UIEditor.destroyCustomScript("results"); super.destroy(); }
+
 }
 
 typedef ResultsStateParams =
